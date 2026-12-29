@@ -20,7 +20,7 @@ function redact(text) {
 
 function targetOf(toolName, input) {
   const i = input || {};
-  if (toolName === 'bash' || toolName === 'powershell') return redact(i.command);
+  if (typeof i.command === 'string') return redact(i.command);
   const p = i.path || i.file_path;
   return p ? redact(p) : '';
 }

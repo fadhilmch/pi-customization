@@ -1,6 +1,7 @@
 'use strict';
 // Tool-call classifier: (toolName, input, {cwd, home, mode, config, env}) -> decision
 //   decision = { action: 'allow' | 'ask' | 'deny', reason, severity, signatures, findings }
+// opts.git(dir, args) -> stdout | null runs a read-only git query; without it, git rules that need one ask.
 const os = require('node:os');
 const path = require('node:path');
 const { classifyBash, checkWritePath, checkReadPath, mk } = require('./bash-rules.js');
@@ -56,7 +57,7 @@ function classifyToolCall(toolName, input, opts = {}) {
   const cwd = opts.cwd || process.cwd();
   const mode = opts.mode || 'auto';
   const config = opts.config || emptyConfig();
-  const ctx = { cwd, home, env: opts.env || process.env, config, tmpRoots: opts.tmpRoots, currentBranch: opts.currentBranch, protectedBranches: config.protectedBranches };
+  const ctx = { cwd, home, env: opts.env || process.env, config, tmpRoots: opts.tmpRoots, currentBranch: opts.currentBranch, git: opts.git, unattended: opts.unattended, protectedBranches: config.protectedBranches };
   const inp = input || {};
 
   // ---- shell tools ----
