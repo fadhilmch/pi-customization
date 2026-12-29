@@ -54,18 +54,42 @@ The mode is announced with `ctx.ui.setStatus("auto-mode", ...)` and a
 
 ### Confirmation prompt
 
-A risky call shows a select dialog with a short reason (for example
-`git push --force to main`) and the command, with options:
+A risky call shows a select dialog with the reason, why it matters, which part of a
+longer command triggered it, and the command itself:
+
+```
+Auto mode: git push to feat/x on origin
+
+- git push to feat/x on origin
+    Risk: publishes commits to the remote
+    In: git push origin feat/x
+```
+
+The options:
 
 - **Allow once**
 - **Allow for this session** - remembers the rule signature (rule plus its key
   argument, e.g. `rm-recursive:dist`), so `rm -rf dist` stops asking but
-  `rm -rf other` and a force push still do
+  `rm -rf other` and a force push still do. For a plain `git push` it covers later
+  pushes to the same branch of the same remote of the same repository, however they are
+  written (`git push`, `git push origin HEAD:feat/x`, from another worktree). Force
+  pushes, remote deletes, protected branches and deletes with an unresolved target do
+  not offer this option: they ask every time
 - **Deny** - the tool call is blocked with a message telling the model the user
   declined, so it adapts instead of retrying
 
 Cancelling the dialog counts as Deny. With no UI (print/RPC mode) risky calls
 are blocked.
+
+### Unattended workers
+
+With `PI_UNATTENDED=1`, or a non-empty `FM_TASK_ID` (set by an orchestrator), nobody is
+there to answer a dialog. Risky calls are then blocked instead of asking, and the model is
+told what was refused and why, to carry on with what it can do safely, and to report to
+its supervisor that the step needs approval. Safe calls, hard denials and your config work
+as usual. Unattended mode only tightens: a worker also does not get write access to the
+repository's other worktrees. It starts in `off` mode only if your own user-level config
+says so.
 
 ### Rules (auto mode)
 
@@ -75,10 +99,17 @@ is risky. Wrappers (`sudo`, `env`, `time`, `nohup`, `timeout`, `xargs`,
 `bash -c "..."`, `find -exec`, `uv`/`poetry`/`pipenv`/`pdm`/`hatch run`) are unwrapped and the inner command classified.
 Commands inside `for`/`while`/`until` loops, `if`/`then`/`else`, `{ ...; }` groups and after `!` are classified like any other.
 
+**Variables and `cd`.** Literal assignments (`V=/x/bin; $V/python`), literal `for` lists and
+literal `cd`s are followed, and the resolved command is what gets classified: `V=rm; $V -rf ~`
+is denied, and `cd /elsewhere && rm x` is judged in `/elsewhere`. A variable is resolved only
+when every assignment to it in the command is literal and one has certainly run; every value it
+may have is checked. Values from `$(...)`, `read`, `$1`, the environment, or a command that uses
+`eval`, `source`, `case` or functions stay unresolved.
+
 | Category | Asks for |
 | --- | --- |
-| Delete | `rm -r/-rf/-fr/--recursive`, `rm -f` with wildcards, `find -delete`, `rimraf`, `shred` |
-| Git | any `push` (higher severity: `--force`, `+ref`, `--delete`, `:ref`, or to main/master/trunk/prod/release); `reset --hard`; `clean -f`; `checkout`/`restore`/`switch` that discards changes; `branch -D`; `rebase` (not `--abort`); `stash drop/clear`; `filter-branch`; `reflog expire`; `gc --prune`; `tag -d` |
+| Delete | `rm -r/-rf/-fr/--recursive`, `rm -f` with wildcards (not for a literal path strictly below a temp directory that holds no git checkout and is not the project), `find -delete`, `rimraf`, `shred` |
+| Git | any `push` (higher severity: `--force`, `+ref`, `--delete`, `:ref`, or to main/master/trunk/prod/release); `reset --hard`; `clean -f`; `checkout`/`restore`/`switch` that discards changes (`checkout -- <path>` only if git reports uncommitted, untracked or ignored content there); `branch -D` (unless every commit is also on a remote-tracking branch, a tag or a protected branch); `rebase` (not `--abort`/`--continue`, nor a plain rebase in a checkout below a temp directory); `stash drop/clear`; `filter-branch`; `reflog expire`; `gc --prune`; `tag -d` |
 | Privilege | `sudo`, `doas`, `su`, `pkexec` |
 | Permissions | `chmod`/`chown`/`chgrp` with `-R`, or `chmod 777`/`a+rwx` |
 | Code from the network | `curl`/`wget` piped into `sh`/`bash`, or into `python`/`node`... that reads its code from stdin (`\| python3 -c '...'` and `\| node parse.js` only read data), piping anything into a shell, `bash <(curl ...)`, `eval`, `base64 -d \| sh` |
@@ -91,8 +122,15 @@ Commands inside `for`/`while`/`until` loops, `if`/`then`/`else`, `{ ...; }` grou
 | Global installs | `npm/pnpm/yarn/bun -g`, `pip install/uninstall` with no active virtualenv, `brew install/uninstall/upgrade`, `apt/dnf/pacman...`, `cargo install`, `gem install`, `go install` |
 | Network writes / remote | `curl -X POST/PUT/PATCH/DELETE`, `-d`, `-F`, `-T` (non-localhost), `ssh`, `scp`, `sftp`, `nc`, `rsync` to a remote host |
 | Secrets | any command whose arguments or redirects touch `.env*` (not `.env.example`), `*.pem`, `*.key`, `*.p12`, `id_rsa*`/`id_ed25519*` (not `.pub`), `.ssh/`, `.aws/`, `.gnupg/`, `.azure/`, `.kube/config`, `.docker/config.json`, `.npmrc`, `.pypirc`, `.netrc`, `credentials*.*`, `secrets*.*` |
-| Writes outside the project | redirections (`>`, `>>`, `&>`, `tee`) and `cp`/`mv`/`ln`/`install`/`rsync`/`touch`/`mkdir`/`sed -i`/`dd of=`/`curl -o` targets outside `ctx.cwd` (after resolving `~`, `..`, and symlinks) or built from unresolved variables |
-| Parse uncertainty | unbalanced quotes, `$'...'` with escapes other than `\n`, `\t`, `\r` and quotes (`$'\x72m'` could spell a hidden command), a command name from a variable or substitution, very long commands, and heredocs fed to anything but `cat`/`tee`/`git`/`gh`/`jq`-style tools or `python`/`node`-style interpreters (as unchecked as `python -c`, see [Limits](#limits)) |
+| Writes outside the project | redirections (`>`, `>>`, `&>`, `tee`) and `cp`/`mv`/`ln`/`install`/`rsync`/`touch`/`mkdir`/`sed -i`/`dd of=`/`curl -o` targets outside the project (after resolving `~`, `..`, and symlinks) or built from unresolved variables |
+| Parse uncertainty | unbalanced quotes, `$'...'` with escapes other than `\n`, `\t`, `\r` and quotes (`$'\x72m'` could spell a hidden command), a command name from a variable or substitution, very long commands (heredoc bodies do not count), and heredocs fed to anything but `cat`/`tee`/`git`/`gh`/`jq`-style tools or `python`/`node`-style interpreters (as unchecked as `python -c`, see [Limits](#limits)) |
+
+#### The project and its worktrees
+
+"The project" is `ctx.cwd` plus the same directory in the other git worktrees of its repository.
+A worktree counts only if the repository's own `.git/worktrees/` lists it *and* it points back,
+so a directory with a crafted `.git` file does not. Secret files, `.git` internals and CI config
+still ask there, and so does `rm -r`.
 
 #### Branch guard
 
@@ -102,7 +140,8 @@ a `branch-guard` reason. Plain `git push` already always asks, so for pushes thi
 mostly adds a clearer reason. `git commit --dry-run` is not guarded. The branch is
 read with `git symbolic-ref` in the session cwd, or in the `git -C <dir>` target when
 the command has one (repeated `-C` compose); detached HEAD or a non-repo means
-no guard. `cd dir && git commit` is not followed. Set `protectedBranches` in the config to change the list.
+no guard. A literal `cd dir` and a branch created in the same `&&` chain
+(`git switch -c x && git commit`) are followed. Set `protectedBranches` in the config to change the list.
 
 ### Decision log and dry run
 
@@ -116,7 +155,7 @@ no guard. `cd dir && git commit` is not followed. Set `protectedBranches` in the
 Every gate decision (allow, ask, deny) is appended to
 `<os tmpdir>/pi-auto-mode/<session id>/decisions.jsonl` (dir `0700`, file `0600`) as
 `{ts, tool, target, rule, reason, verdict, outcome}`. `outcome` is `allowed once`,
-`allowed for session`, `allowed (session rule)`, `denied`, `blocked (no UI)`, or
+`allowed for session`, `allowed (session rule)`, `denied`, `blocked (no UI)`, `blocked (unattended)`, or
 `null` for allow/deny. The target is whitespace-collapsed, secrets masked
 (`Bearer` tokens, `token=`/`password=`/`api_key=` values, `--token x`, `user:pass@`)
 and cut to 200 characters. The masking is best effort. The log lives in the OS temp
@@ -132,7 +171,7 @@ redirects into block devices, `diskutil erase*`, fork bombs, plus your own `deny
 
 | Tool | Behaviour |
 | --- | --- |
-| `write`, `edit` | Allowed inside `ctx.cwd`. Asks for paths outside it (including via `..`, `~`, symlinks), for secret files (list above), for `.git/` internals, CI config (`.github/workflows/`, `.gitlab-ci.yml`, `.circleci/`, `Jenkinsfile`, `azure-pipelines.yml`), the auto-mode config itself and `.pi/extensions/`, and for `protectedPaths` matches. Lockfiles are not special. OS temp dirs (`/tmp`, `$TMPDIR`) are treated as scratch space and allowed. |
+| `write`, `edit` | Allowed inside the project (see above). Asks for paths outside it (including via `..`, `~`, symlinks), for secret files (list above), for `.git/` internals, CI config (`.github/workflows/`, `.gitlab-ci.yml`, `.circleci/`, `Jenkinsfile`, `azure-pipelines.yml`), the auto-mode config itself and `.pi/extensions/`, and for `protectedPaths` matches. Lockfiles are not special. OS temp dirs (`/tmp`, `$TMPDIR`) are treated as scratch space and allowed. |
 | `read`, `grep`, `find`, `ls` | Allowed anywhere, except secret files (the `path`, or a `grep` glob / `find` pattern that targets them). |
 | Anything else (MCP / custom tools) | Allowed in `auto` (we cannot know what they do), asked in `ask`. Use `ask` rules in the config to gate specific tools (matched against `toolName {json input}`). |
 
@@ -176,6 +215,8 @@ are themselves a confirmation-required write.
 - `gate.js` - mode state, session allow-list, confirmation prompt.
 - `classify.js` - tool call -> `allow | ask | deny` decision.
 - `decision-log.js` - JSONL decision log, secret masking, text for `/auto log` and `/auto test`.
+- `scope.js` - follows literal variables and `cd` through a command.
+- `repo.js` - verified git worktrees of the project, read from disk.
 - `bash-rules.js`, `shell.js`, `paths.js`, `config.js` - rules, splitter, path/glob helpers, config merge.
 - `tests/` - `node --test extensions/auto-mode/tests/*.test.js`.
 
@@ -193,5 +234,8 @@ are themselves a confirmation-required write.
 - Writes through `bash` to in-project paths are not checked beyond the rules above
   (the project itself is considered "yours").
 - The session allow-list and the mode live in memory only. The decision log is a temp file (see above).
-- Branch guard uses the session cwd's branch: `git -C other-dir commit` and commits inside `cd sub && ...` of another repo are judged by the cwd branch.
+- A `cd` whose target cannot be resolved (`cd "$(mktemp -d)"`) is not followed: relative paths after it are judged in the last known directory. Nothing is relaxed on that basis.
+- `$(...)` inside an unquoted heredoc body (`<<EOF`) runs, but is not analysed.
+- Temp directories count as scratch space, so something moved there earlier can later be deleted without a prompt.
+- State is read when the command is classified. `git checkout -- file` runs silently if the file is clean at that moment, even if the same command edits it first.
 - For real isolation use a container/VM or Pi's sandbox example.

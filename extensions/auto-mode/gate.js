@@ -28,6 +28,11 @@ function createState(overrides = {}) {
   }, overrides);
 }
 
+// Running as a worker with nobody at the keyboard: set by the user or an orchestrator.
+function isUnattended(env) {
+  return env.PI_UNATTENDED === '1' || Boolean(env.FM_TASK_ID);
+}
+
 function ensureConfig(state, cwd) {
   if (state.config && state.configCwd === cwd) return state.config;
   state.config = loadConfig({ cwd, home: state.home });
@@ -36,8 +41,9 @@ function ensureConfig(state, cwd) {
   return state.config;
 }
 
-function statusText(mode) {
-  return mode === 'auto' ? '⏵⏵ auto mode' : mode === 'ask' ? '⏸ ask mode (confirm all)' : '⚠ auto-mode off';
+function statusText(mode, unattended) {
+  const text = mode === 'auto' ? '⏵⏵ auto mode' : mode === 'ask' ? '⏸ ask mode (confirm all)' : '⚠ auto-mode off';
+  return unattended ? `${text} (unattended: blocks instead of asking)` : text;
 }
 
 function nextMode(mode) {
@@ -50,6 +56,14 @@ function currentBranch(state, cwd) {
   try {
     const r = spawnSync('git', ['symbolic-ref', '--short', '-q', 'HEAD'], { cwd, encoding: 'utf8', timeout: 2000 });
     return r.status === 0 ? r.stdout.trim() || null : null;
+  } catch { return null; }
+}
+
+// Read-only git query, or null when it fails. Never refreshes the index or runs an fsmonitor hook.
+function gitQuery(dir, args) {
+  try {
+    const r = spawnSync('git', ['-c', 'core.fsmonitor=false', ...args], { cwd: dir, encoding: 'utf8', timeout: 2000, env: Object.assign({}, process.env, { GIT_OPTIONAL_LOCKS: '0' }) });
+    return r.status === 0 ? r.stdout.trim() : null;
   } catch { return null; }
 }
 
@@ -80,7 +94,7 @@ function parseModeArg(arg) {
 }
 
 function showStatus(state, ctx) {
-  if (ctx && ctx.ui && typeof ctx.ui.setStatus === 'function') ctx.ui.setStatus(STATUS_KEY, statusText(state.mode));
+  if (ctx && ctx.ui && typeof ctx.ui.setStatus === 'function') ctx.ui.setStatus(STATUS_KEY, statusText(state.mode, isUnattended(state.env)));
 }
 
 function setMode(state, mode, ctx, { notify = true } = {}) {
@@ -98,16 +112,68 @@ function setMode(state, mode, ctx, { notify = true } = {}) {
 function preview(toolName, input) {
   const i = input || {};
   let text;
-  if (toolName === 'bash' || toolName === 'powershell') text = String(i.command || '');
+  if (typeof i.command === 'string') text = i.command;
   else if (i.path || i.file_path) text = `${toolName} ${i.path || i.file_path}`;
   else text = toolName;
   text = text.trim();
   return text.length > 400 ? text.slice(0, 397) + '...' : text;
 }
 
+// Why each kind of finding matters, for people who do not know the rule names.
+const RISKS = {
+  'git-push': 'publishes commits to the remote',
+  'git-push-risky': 'can overwrite or delete work on the remote, or change a shared branch',
+  'branch-guard': 'changes a protected branch directly',
+  'git-reset-hard': 'uncommitted changes are lost for good',
+  'git-discard': 'uncommitted changes in those files are lost for good',
+  'git-clean': 'untracked files are not recoverable',
+  'git-rebase': 'replaces existing commits; a later push may need --force',
+  'rm-recursive': 'deleted files are not recoverable',
+  'rm-force-glob': 'deleted files are not recoverable',
+  'find-delete': 'deleted files are not recoverable',
+  'write-outside-cwd': 'changes files that do not belong to this project',
+  'path-unknown': 'the target is only known when it runs, so it could be any file',
+  uncertain: 'part of this command could not be checked',
+  'sensitive-read': 'secrets would become visible to the model',
+  'sensitive-write': 'may expose or break credentials',
+  'protected-write': 'changes automation or tool settings that run with your permissions',
+  'gh-api-write': 'changes something on GitHub',
+  'network-write': 'sends data to another machine',
+  remote: 'reaches another machine',
+  'pipe-to-shell': 'runs code nobody has reviewed',
+  publish: 'makes a release public',
+  sudo: 'runs with administrator rights',
+  'kill-broad': 'may stop processes that are not ours',
+};
+const MAX_SHOWN = 4;
+
+// One entry per distinct reason: what, why it is risky, and which part of a longer command it is.
+function explain(findings, command) {
+  const whole = String(command || '').replace(/\s+/g, ' ').trim();
+  const seen = new Set();
+  const lines = [];
+  for (const f of findings) {
+    if (seen.has(f.reason)) continue;
+    seen.add(f.reason);
+    if (seen.size > MAX_SHOWN) continue;
+    lines.push(`- ${f.reason}${RISKS[f.id] ? `\n    Risk: ${RISKS[f.id]}` : ''}`);
+    if (f.part && f.part !== whole) lines.push(`    In: ${f.part.length > 160 ? f.part.slice(0, 157) + '...' : f.part}`);
+  }
+  if (seen.size > MAX_SHOWN) lines.push(`- and ${seen.size - MAX_SHOWN} more`);
+  return lines.join('\n');
+}
+
+function promptTitle(event, decision) {
+  const covers = [...new Set(decision.findings.map((f) => f.covers).filter(Boolean))];
+  return `${decision.severity === 'high' ? '⚠ ' : ''}Auto mode: ${decision.reason.length > 200 ? decision.reason.slice(0, 197) + '...' : decision.reason}\n\n`
+    + (decision.findings.length ? `${explain(decision.findings, event.input && event.input.command)}\n` : '')
+    + (covers.length ? `\n"${ALLOW_SESSION}" covers ${covers.join('; ')}. Force pushes and protected branches still ask.\n` : '')
+    + `\n  ${preview(event.toolName, event.input)}\n`;
+}
+
 function classifyWith(state, cwd, toolName, input) {
   return classifyToolCall(toolName, input, {
-    cwd, mode: state.mode, config: state.config, home: state.home, env: state.env, tmpRoots: state.tmpRoots,
+    cwd, mode: state.mode, config: state.config, home: state.home, env: state.env, tmpRoots: state.tmpRoots, unattended: isUnattended(state.env), git: gitQuery,
     currentBranch: (dir) => currentBranch(state, dir ? path.resolve(cwd, dir) : cwd),
   });
 }
@@ -148,7 +214,18 @@ async function gate(event, ctx, state) {
   }
 
   // ask
-  if (decision.signatures.length && decision.signatures.every((s) => state.sessionAllow.has(s))) { record('allowed (session rule)'); return undefined; }
+  if (isUnattended(state.env)) {
+    record('blocked (unattended)');
+    return {
+      block: true,
+      reason: `Blocked by auto-mode: this needs a person's approval and this session is unattended, so nobody can give it.\nRefused:\n${explain(decision.findings, event.input && event.input.command)}\n`
+        + 'Do not retry it or look for a way around it. Continue with the work you can do safely without it, and report to your supervisor that this step needs approval, quoting the exact command.',
+    };
+  }
+
+  // Some approvals are only ever for one call (force pushes, protected branches, unresolved delete targets).
+  const once = decision.findings.some((f) => f.once);
+  if (!once && decision.signatures.length && decision.signatures.every((s) => state.sessionAllow.has(s))) { record('allowed (session rule)'); return undefined; }
 
   if (!ctx.hasUI) {
     record('blocked (no UI)');
@@ -158,15 +235,14 @@ async function gate(event, ctx, state) {
     };
   }
 
-  const title = `${decision.severity === 'high' ? '⚠ ' : ''}Auto mode: ${decision.reason}\n\n  ${preview(event.toolName, event.input)}\n`;
   let choice;
   try {
-    choice = await ctx.ui.select(title, [ALLOW_ONCE, ALLOW_SESSION, DENY]);
+    choice = await ctx.ui.select(promptTitle(event, decision), once ? [ALLOW_ONCE, DENY] : [ALLOW_ONCE, ALLOW_SESSION, DENY]);
   } catch {
     choice = undefined;
   }
   if (choice === ALLOW_ONCE) { record('allowed once'); return undefined; }
-  if (choice === ALLOW_SESSION) {
+  if (choice === ALLOW_SESSION && !once) {
     for (const s of decision.signatures) state.sessionAllow.add(s);
     record('allowed for session');
     return undefined;
@@ -179,6 +255,6 @@ async function gate(event, ctx, state) {
 }
 
 module.exports = {
-  createState, ensureConfig, gate, showLog, runTest, setMode, nextMode, parseModeArg, showStatus, statusText, preview,
+  createState, ensureConfig, isUnattended, gate, showLog, runTest, setMode, nextMode, parseModeArg, showStatus, statusText, preview,
   ALLOW_ONCE, ALLOW_SESSION, DENY, STATUS_KEY,
 };

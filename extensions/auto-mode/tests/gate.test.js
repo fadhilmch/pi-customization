@@ -33,13 +33,15 @@ test('gate: safe call passes without prompting', async () => {
   assert.equal(ctx.calls.length, 0);
 });
 
-test('gate: risky call prompts with reason and three options', async () => {
+test('gate: risky call prompts with a reason; a force push cannot be allowed for the session', async () => {
   const ctx = fakeCtx('Allow once');
   assert.equal(await gate(bashEvent('git push --force origin main'), ctx, state()), undefined);
   assert.equal(ctx.calls.length, 1);
   assert.match(ctx.calls[0].title, /git push --force to main/);
   assert.match(ctx.calls[0].title, /^⚠/);
-  assert.deepEqual(ctx.calls[0].options, ['Allow once', 'Allow for this session', 'Deny']);
+  assert.deepEqual(ctx.calls[0].options, ['Allow once', 'Deny']);
+  await gate(bashEvent('rm -rf dist'), ctx, state());
+  assert.deepEqual(ctx.calls[1].options, ['Allow once', 'Allow for this session', 'Deny']);
 });
 
 test('gate: deny blocks with a reason telling the model the user declined', async () => {

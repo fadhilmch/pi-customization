@@ -3,21 +3,47 @@
 // simple-command "segments" (tokens + redirects), extracts $(...), `...` and
 // <(...) bodies as extra segments, skips heredoc bodies, and reports anything
 // it could not analyse with confidence in `uncertain`.
+// `events` is the same input in execution order, for scope.js: {seg}, {sep},
+// {open} and {close} (a subshell or substitution).
 
 const MAX_LEN = 8000;
 const SUB = '\u0001'; // marker appended to a token containing a command substitution
 const PSUB = '\u0002'; // marker for process substitution <(...) / >(...)
+// A `$` or backtick the shell will NOT expand ('...', \$, a trailing $). A plain `$` in a token is a real expansion.
+const LIT_DOLLAR = '\u0003';
+const LIT_TICK = '\u0004';
+const lit = (ch) => (ch === '$' ? LIT_DOLLAR : ch === '`' ? LIT_TICK : ch);
+const unlit = (s) => String(s).replace(/\u0003/g, '$').replace(/\u0004/g, '`');
 
 function newSeg() {
   return { tokens: [], redirects: [], raw: '', heredocs: [], pipedFromPrev: false, prevSeg: null, fromSub: false };
 }
 
 function parseShell(command) {
-  const out = { segments: [], uncertain: [] };
+  const out = { segments: [], events: [], uncertain: [], definesFunction: false, heredocLen: 0 };
   const s = String(command == null ? '' : command);
-  if (s.length > MAX_LEN) out.uncertain.push('very long command');
   scan(s, 0, null, out, 0);
+  // Heredoc bodies are data (a file being written, a script on stdin), so they do not count.
+  if (s.length - out.heredocLen > MAX_LEN) out.uncertain.push('very long command');
   return out;
+}
+
+// $((a + $(cmd))) is arithmetic: only a nested $(cmd) runs anything. Anything fancier than this
+// pattern is scanned as commands, which leans to asking.
+const ARITHMETIC = /\$\(\((?:[^()$`'"\\;\n]|\$\w+|\$\{\w+\}|\$\([^()$`'"\\]*\))*\)\)/y;
+
+// A $(...), `...` or <(...) body: runs in its own subshell.
+function scanSub(s, start, closer, out, depth) {
+  ARITHMETIC.lastIndex = start - 2;
+  const arith = closer === ')' && ARITHMETIC.exec(s);
+  if (arith) {
+    for (let i = s.indexOf('$(', start); i >= 0 && i < ARITHMETIC.lastIndex; i = s.indexOf('$(', i + 2)) scanSub(s, i + 2, ')', out, depth);
+    return start - 2 + arith[0].length;
+  }
+  out.events.push({ open: true });
+  const end = scan(s, start, closer, out, depth);
+  out.events.push({ close: true });
+  return end;
 }
 
 // $'...' body starting at `start`. Only whitespace and quote escapes ($'\t', $'\n')
@@ -27,7 +53,7 @@ function ansiC(s, start) {
   let text = '';
   for (let i = start; i < s.length; i++) {
     if (s[i] === "'") return { text, end: i + 1 };
-    if (s[i] !== '\\') { text += s[i]; continue; }
+    if (s[i] !== '\\') { text += lit(s[i]); continue; }
     const e = ANSI_C_ESCAPES[s[i + 1]];
     if (e === undefined) return null;
     text += e;
@@ -35,6 +61,9 @@ function ansiC(s, start) {
   }
   return null;
 }
+
+// What may follow a `$` that starts an expansion; anything else leaves the `$` literal (as in "s/x$/y/").
+const EXPANDS = /[A-Za-z0-9_{(@*#?$!-]/;
 
 // Returns the index just after the closer (or end of input); -1 if closer missing.
 function scan(s, start, closer, out, depth) {
@@ -68,18 +97,22 @@ function scan(s, start, closer, out, depth) {
     }
     seg.tokens.push(t);
   };
-  const endSeg = (sep) => {
+  const endSeg = (sep, inGroup = false) => {
     flushTok();
     pending = null;
     if (seg.tokens.length || seg.redirects.length) {
       seg.pipedFromPrev = sepBefore === '|';
       seg.prevSeg = lastSeg;
       out.segments.push(seg);
+      out.events.push({ seg });
       lastSeg = seg;
     }
     seg = newSeg();
     seg.fromSub = depth > 0;
     sepBefore = sep;
+    if (sep === '(') out.events.push({ open: true });
+    else if (sep === ')' && inGroup) out.events.push({ close: true });
+    else if (sep) out.events.push({ sep });
   };
   const tadd = (ch) => { tok = (tok === null ? '' : tok) + ch; };
   const radd = (ch) => { seg.raw += ch; };
@@ -88,7 +121,7 @@ function scan(s, start, closer, out, depth) {
     const c = s[i];
     if (inS) {
       radd(c);
-      if (c === "'") inS = false; else tadd(c);
+      if (c === "'") inS = false; else tadd(lit(c));
       i++;
       continue;
     }
@@ -97,22 +130,22 @@ function scan(s, start, closer, out, depth) {
       if (n === undefined) { i++; continue; }
       if (n === '\n') { radd(' '); i += 2; continue; }
       if (inD && !'$`"\\'.includes(n)) { radd(c); tadd(c); i++; continue; }
-      radd(c + n); tadd(n); i += 2;
+      radd(c + n); tadd(lit(n)); i += 2;
       continue;
     }
     if (inD) {
       if (c === '"') { inD = false; radd(c); i++; continue; }
       if (c === '$' && s[i + 1] === '(') {
-        const r = scan(s, i + 2, ')', out, depth + 1);
+        const r = scanSub(s, i + 2, ')', out, depth + 1);
         if (r < 0) return s.length;
         radd('$(…)'); tadd(SUB); i = r; continue;
       }
       if (c === '`') {
-        const r = scan(s, i + 1, '`', out, depth + 1);
+        const r = scanSub(s, i + 1, '`', out, depth + 1);
         if (r < 0) return s.length;
         radd('`…`'); tadd(SUB); i = r; continue;
       }
-      radd(c); tadd(c); i++;
+      radd(c); tadd(c === '$' && !EXPANDS.test(s[i + 1] || '') ? LIT_DOLLAR : c); i++;
       continue;
     }
     // Unquoted context
@@ -124,18 +157,18 @@ function scan(s, start, closer, out, depth) {
       radd(s.slice(i, r.end)); tadd(r.text); i = r.end; continue;
     }
     if (c === '$' && s[i + 1] === '(') {
-      const r = scan(s, i + 2, ')', out, depth + 1);
+      const r = scanSub(s, i + 2, ')', out, depth + 1);
       if (r < 0) return s.length;
       radd('$(…)'); tadd(SUB); i = r; continue;
     }
     if (c === '`') {
       if (closer === '`') { endSeg(''); return i + 1; }
-      const r = scan(s, i + 1, '`', out, depth + 1);
+      const r = scanSub(s, i + 1, '`', out, depth + 1);
       if (r < 0) return s.length;
       radd('`…`'); tadd(SUB); i = r; continue;
     }
     if ((c === '<' || c === '>') && s[i + 1] === '(') {
-      const r = scan(s, i + 2, ')', out, depth + 1);
+      const r = scanSub(s, i + 2, ')', out, depth + 1);
       if (r < 0) return s.length;
       radd(c + '(…)'); tadd(PSUB); i = r; continue;
     }
@@ -159,6 +192,7 @@ function scan(s, start, closer, out, depth) {
           if (!found) out.uncertain.push('unterminated heredoc');
         }
         heredocs.length = 0;
+        out.heredocLen += Math.min(pos, s.length) - i;
         i = Math.min(pos, s.length);
         endSeg('\n');
         continue;
@@ -189,11 +223,14 @@ function scan(s, start, closer, out, depth) {
       endSeg('&'); i++;
       continue;
     }
-    if (c === '(') { parenDepth++; endSeg('('); i++; continue; }
+    if (c === '(') {
+      if (/^\s*\)/.test(s.slice(i + 1, i + 20))) out.definesFunction = true;
+      parenDepth++; endSeg('('); i++; continue;
+    }
     if (c === ')') {
       if (closer === ')' && parenDepth === 0) { endSeg(''); return i + 1; }
+      endSeg(')', parenDepth > 0); i++;
       if (parenDepth > 0) parenDepth--;
-      endSeg(')'); i++;
       continue;
     }
     if (c === '>' || c === '<') {
@@ -222,7 +259,7 @@ function scan(s, start, closer, out, depth) {
       else pending = { kind: 'write' };
       continue;
     }
-    radd(c); tadd(c); i++;
+    radd(c); tadd(c === '$' && s[i + 1] !== '"' && !EXPANDS.test(s[i + 1] || '') ? LIT_DOLLAR : c); i++;
   }
   if (closer) { out.uncertain.push('unterminated substitution'); endSeg(''); return -1; }
   if (inS || inD) out.uncertain.push('unbalanced quotes');
@@ -231,4 +268,4 @@ function scan(s, start, closer, out, depth) {
   return s.length;
 }
 
-module.exports = { parseShell, SUB, PSUB };
+module.exports = { parseShell, unlit, SUB, PSUB };
