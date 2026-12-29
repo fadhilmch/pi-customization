@@ -8,6 +8,10 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 
+// The unattended tests set these; a supervised worker running this suite has FM_TASK_ID set already.
+delete process.env.FM_TASK_ID;
+delete process.env.PI_UNATTENDED;
+
 const canStrip = process.features?.typescript || process.execArgv.includes('--experimental-strip-types');
 const sh = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8' });
 
@@ -115,3 +119,26 @@ test('git-checkpoint index.ts registers hooks and /rewind, checkpoints per promp
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// Runs fn once per way of marking a session unattended.
+async function unattended(fn) {
+  for (const [key, value] of [['PI_UNATTENDED', '1'], ['FM_TASK_ID', 'fix-login-k3']]) {
+    process.env[key] = value;
+    try { await fn(); } finally { delete process.env[key]; }
+  }
+}
+
+test('unattended: prompts create no checkpoint refs', { skip: !canStrip && 'needs --experimental-strip-types' }, () => unattended(async () => {
+  const mod = await import(pathToFileURL(path.join(__dirname, '..', 'index.ts')).href);
+  const handlers = {};
+  mod.default({ on: (name, fn) => (handlers[name] = fn), registerCommand() {} });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ckpt-un-'));
+  try {
+    sh(dir, 'init', '-q');
+    fs.writeFileSync(path.join(dir, 'f.txt'), '1\n');
+    await handlers.before_agent_start({ messageType: 'user', prompt: 'go' }, { cwd: dir, hasUI: false, sessionManager: { getSessionId: () => 's' } });
+    assert.equal(sh(dir, 'for-each-ref'), '');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}));

@@ -8,6 +8,10 @@ const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
 
+// The unattended tests set these; a supervised worker running this suite has FM_TASK_ID set already.
+delete process.env.FM_TASK_ID;
+delete process.env.PI_UNATTENDED;
+
 const canStrip = typeof Module.stripTypeScriptTypes === 'function';
 
 function loadExtension(file) {
@@ -210,3 +214,17 @@ test('subagent index: background run returns an id, subagent_wait collects it, t
     else process.env.PI_CODING_AGENT_DIR = prevDir;
   }
 });
+
+// Runs fn once per way of marking a session unattended.
+async function unattended(fn) {
+  for (const [key, value] of [['PI_UNATTENDED', '1'], ['FM_TASK_ID', 'fix-login-k3']]) {
+    process.env[key] = value;
+    try { await fn(); } finally { delete process.env[key]; }
+  }
+}
+
+test('unattended: subagent registers nothing', { skip: !canStrip && 'needs Module.stripTypeScriptTypes' }, () => unattended(() => {
+  const pi = fakePi(['read', 'write', 'edit']);
+  loadExtension(path.join(__dirname, '..', 'index.ts'))(pi);
+  assert.deepEqual([pi.tools, pi.commands, pi.handlers], [{}, {}, {}]);
+}));

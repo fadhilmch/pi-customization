@@ -40,7 +40,7 @@ From npm (once published): `pi install npm:@fadhilmch/pi-plan-mode`. See the [ro
 
 ## Config
 
-None.
+None. In an [unattended worker](../../README.md#unattended-workers) (`PI_UNATTENDED=1` or `FM_TASK_ID` set) the extension registers nothing, because nobody can approve a plan. A session saved in plan mode resumes with normal tools there, and `pi --plan` fails with an unknown option error.
 
 ## How it works
 

@@ -34,6 +34,8 @@ const DESCRIPTION =
   "Give an option a 'preview' only when choices are best compared as concrete text (code, config, layout mockups); skip it for plain preferences.";
 
 export default function (pi: ExtensionAPI) {
+  // Nobody watches this session's dialogs. Without the tool the model asks its supervisor in plain text.
+  if (process.env.PI_UNATTENDED === "1" || process.env.FM_TASK_ID) return;
   const { exposure } = loadConfig();
   pi.registerTool({
     name: "ask_user",
