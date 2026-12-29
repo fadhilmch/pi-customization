@@ -6,6 +6,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Changed
 
+- `auto-mode`: commands that print or save a stored secret's value ask (`secret-fetch`): Azure Key Vault and account keys, AWS Secrets Manager and SSM, `gcloud secrets`, `kubectl get secret -o yaml`, `vault`, `op read`. Listing names stays silent.
 - `auto-mode`: far fewer needless prompts. Literal variables, `for` lists and `cd` are followed and the resolved command is classified; sed scripts, search patterns and `--query`/`--jq` expressions are no longer read as file paths; the repository's own (verified) worktrees count as the project; deleting one literal path below a temp directory, `git checkout -- <clean path>`, `git branch -D` of a branch whose commits exist elsewhere, and a plain rebase in a temp checkout run silently. Following variables and `cd` also catches writes and secret reads that were missed before.
 - `auto-mode`: "Allow for this session" on a `git push` now covers later pushes to the same branch, remote and repository, and is no longer offered for force pushes, remote deletes or protected branches. `gh api` approvals are per endpoint.
 - `auto-mode`: the prompt says why a call is risky and which part of a long command triggered it.

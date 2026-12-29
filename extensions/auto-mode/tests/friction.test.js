@@ -365,3 +365,29 @@ test('a git checkout deeper inside a temp folder still asks', () => {
   assert.equal(bash(`rm -rf ${path.join(scratch, 'nest')}`).action, 'ask');
   assert.equal(bash(`rm -rf ${path.join(scratch, 'plain')}`).action, 'allow');
 });
+
+// ---- cloud secrets ----
+table('listing secret names, help and look-alike words are not secret reads', 'allow', [
+  'az keyvault secret list --vault-name v', 'az keyvault list --query "[0].key" -o tsv', 'az keyvault secret show --help', 'az keyvault key list --vault-name v',
+  'kubectl get secrets', 'kubectl get secret db -n web -o wide', 'kubectl get -o name secrets', 'kubectl get pods -n secrets -o yaml', 'kubectl describe secret db',
+  'aws ssm get-parameter --name x', 'aws secretsmanager list-secrets', 'gcloud secrets versions list s', 'vault kv metadata get secret/a', 'vault policy read p', 'op item list',
+]);
+table('commands that print or save a secret value ask, wherever the flags and wrappers are', 'ask', [
+  'az keyvault secret show --name k --query value -o tsv', 'az --only-show-errors keyvault secret show -n k', 'az --subscription s keyvault -o tsv secret show -n help',
+  'az keyvault secret download -n k -f out', 'az keyvault secret backup -n k -f out', 'az keyvault certificate download -n c -f out', 'az storage account keys list -n a', 'az redis list-keys -n r',
+  'az storage account show-connection-string -n a', 'aws --profile p secretsmanager get-secret-value --secret-id s', 'aws ssm get-parameters --names a --with-decryption', 'gcloud --project p secrets versions access latest --secret s',
+  'kubectl get secret db -o yaml', 'kubectl -n web get secret/db -ojson', 'kubectl --insecure-skip-tls-verify -n web get pods,secrets --output=jsonpath={.items}', 'kubectl get secret db -o name -o yaml', "kubectl get secret db --template='{{.data}}'",
+  'vault kv get secret/a', 'vault -namespace n read secret/a', 'op --account a read op://v/i/f',
+  'S=show; az keyvault secret $S -n k', 'export X="$(az keyvault secret show -n k)"', 'bash -c "az keyvault secret show -n k" | wc -c', 'echo k | xargs -n1 az keyvault secret show -n',
+]);
+
+test('a session approval for one secret covers only that command, and an unknown name is asked every time', async () => {
+  const s = newState();
+  const show = (name, vault = 'v') => `az keyvault secret show --vault-name ${vault} --name ${name}`;
+  assert.equal((await ask(s, cwd, show('a'), 'Allow for this session')).asked, true);
+  assert.equal((await ask(s, cwd, show('a'))).asked, false);
+  assert.equal((await ask(s, cwd, show('b'))).asked, true, 'other secret');
+  assert.equal((await ask(s, cwd, show('a', 'w'))).asked, true, 'other vault');
+  assert.equal((await ask(s, cwd, `export AZURE_CONFIG_DIR=/x; ${show('a')}`)).asked, true, 'other account');
+  for (const c of [show('"$NAME"'), 'cat names | xargs -n1 az keyvault secret show --name']) assert.ok(bash(c).findings.some((f) => f.id === 'secret-fetch' && f.once), c);
+});

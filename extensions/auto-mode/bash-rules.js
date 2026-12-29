@@ -482,6 +482,40 @@ const K8S_MUTATING = new Set(['apply', 'delete', 'scale', 'rollout', 'patch', 'r
 const AWS_READ = /^(get|describe|list|ls|head|show|view|read|batch-get|query|scan|lookup|search|filter|wait|help|validate|simulate|estimate|check|test|select|export-|verify|preview|detect|find|poll|tail|summarize)/;
 const CLOUD_MUT_WORDS = /^(create|delete|update|deploy|patch|resize|start|stop|reset|restart|apply|enable|disable|attach|detach|move|rotate|submit|purge|import|remove|add|set|assign|invoke|destroy|up|down|scale|swap|ssh|scp|rm|mv|cp|rsync|mk|load|insert|release|publish|promote|delegate|login)$|^(set|add|remove|delete|create|update)-/;
 
+// ---- commands that print or save a stored secret ------------------------------------
+// [words of the command (regexes, one per word), extra condition on the arguments]
+const kubePrints = (args) => args.some((a, i) => {
+  const o = /^(?:-[Aw]*o|--output)(?:=?(.+))?$/.exec(a);
+  return o ? !['wide', 'name'].includes(o[1] || args[i + 1]) : /^--template(=|$)/.test(a);
+});
+const SECRET_FETCH = {
+  az: [
+    [['keyvault', 'secret', 'show|download|backup']], [['keyvault', 'key|certificate', 'download']],
+    [['(.* )?(list-keys|show-connection-string)']], [['(.* )?keys', 'list']], [['(.* )?connection-string', 'show|list']],
+  ],
+  aws: [[['secretsmanager', '(batch-)?get-secret-value']], [['ssm', 'get-parameters?(-by-path)?'], (args) => args.includes('--with-decryption')]],
+  gcloud: [[['((alpha|beta) )?secrets', 'versions', 'access']]],
+  kubectl: [[['get', '(\\S+,)?secrets?([,./]\\S*)?'], kubePrints]],
+  vault: [[['kv', 'get']], [['read']]],
+  op: [[['read']]],
+};
+SECRET_FETCH.oc = SECRET_FETCH.kubectl;
+
+function secretRules(cmd, args, tokens, out, ctx) {
+  const rows = Object.hasOwn(SECRET_FETCH, cmd) ? SECRET_FETCH[cmd] : null;
+  if (!rows || args.some((a) => /^(--?help|-h)$/.test(a))) return;
+  // `~` marks a word right after a flag: it is that flag's value or the next word of the command, so both are tried.
+  const line = args.map((a, i) => (a.startsWith('-') ? '' : (i && /^-[^=]*$/.test(args[i - 1]) ? '~' : '') + a.replace(/\s/g, '_'))).filter(Boolean).join(' ');
+  for (const [want, when] of rows) {
+    const m = new RegExp(`^${want.map((w) => `(?:~\\S+ )*~?(${w})`).join(' ')}(?= |$)`).exec(line);
+    if (!m || (when && !when(args))) continue;
+    // "Allow for this session" covers this exact command line. Not offered when the secret's name is only known at run time.
+    const f = mk('secret-fetch', `prints or saves a stored secret (${cmd} ${m[0].replace(/~\S+ /g, '').replace('~', '')})`, ctx.shared.command);
+    out.findings.push(Object.assign(f, args.some(P.hasUnresolved) || tokens.some((t) => cmdName(t) === 'xargs') ? { once: true } : {}));
+    return;
+  }
+}
+
 function cloudRules(cmd, args, out) {
   const pos = positional(args);
   if (cmd === 'aws') {
@@ -833,6 +867,7 @@ function classifySegment(seg, ctx, depth, out) {
   pipRules(cmd, args, ctx, out);
   infraRules(cmd, args, out);
   cloudRules(cmd, args, out);
+  secretRules(cmd, args, seg.tokens, out, ctx);
   systemRules(cmd, args, out);
 
   // Destination / target path checks for file-mutating commands
@@ -917,7 +952,7 @@ function classifyBash(command, ctx) {
   c.cwd = c.cwd || process.cwd();
   c.cwdReal = P.realish(path.resolve(c.cwd));
   c.tmpRoots = c.tmpRoots || P.tmpRoots();
-  c.shared = { git: [], moved: false, gitEnv: false }; // what earlier parts of the command did
+  c.shared = { command: String(command), git: [], moved: false, gitEnv: false }; // what earlier parts of the command did
   const out = { findings: [], denies: [] };
   // The parser uses these as markers.
   if (/[\u0001-\u0004]/.test(String(command))) out.findings.push(mk('uncertain', 'the command contains control characters', ''));

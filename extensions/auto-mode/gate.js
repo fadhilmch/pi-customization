@@ -135,6 +135,7 @@ const RISKS = {
   'path-unknown': 'the target is only known when it runs, so it could be any file',
   uncertain: 'part of this command could not be checked',
   'sensitive-read': 'secrets would become visible to the model',
+  'secret-fetch': 'the secret would become visible to the model or be written to disk',
   'sensitive-write': 'may expose or break credentials',
   'protected-write': 'changes automation or tool settings that run with your permissions',
   'gh-api-write': 'changes something on GitHub',

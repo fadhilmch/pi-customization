@@ -74,7 +74,8 @@ The options:
   pushes to the same branch of the same remote of the same repository, however they are
   written (`git push`, `git push origin HEAD:feat/x`, from another worktree). Force
   pushes, remote deletes, protected branches and deletes with an unresolved target do
-  not offer this option: they ask every time
+  not offer this option: they ask every time. For a cloud secret it covers only that exact
+  command line, and is not offered when the secret's name comes from an unresolved variable
 - **Deny** - the tool call is blocked with a message telling the model the user
   declined, so it adapts instead of retrying
 
@@ -122,6 +123,7 @@ may have is checked. Values from `$(...)`, `read`, `$1`, the environment, or a c
 | Global installs | `npm/pnpm/yarn/bun -g`, `pip install/uninstall` with no active virtualenv, `brew install/uninstall/upgrade`, `apt/dnf/pacman...`, `cargo install`, `gem install`, `go install` |
 | Network writes / remote | `curl -X POST/PUT/PATCH/DELETE`, `-d`, `-F`, `-T` (non-localhost), `ssh`, `scp`, `sftp`, `nc`, `rsync` to a remote host |
 | Secrets | any command whose arguments or redirects touch `.env*` (not `.env.example`), `*.pem`, `*.key`, `*.p12`, `id_rsa*`/`id_ed25519*` (not `.pub`), `.ssh/`, `.aws/`, `.gnupg/`, `.azure/`, `.kube/config`, `.docker/config.json`, `.npmrc`, `.pypirc`, `.netrc`, `credentials*.*`, `secrets*.*` |
+| Cloud secrets | commands that print or save a secret's value (`secret-fetch`): `az keyvault secret show/download/backup`, `az keyvault key/certificate download`, `az ... list-keys`, `keys list`, `connection-string show/list`, `show-connection-string`; `aws secretsmanager get-secret-value`, `aws ssm get-parameter(s) --with-decryption`; `gcloud secrets versions access`; `kubectl get secret` with `-o yaml/json/jsonpath/...`; `vault kv get`, `vault read`; `op read`. Listing names (`az keyvault secret list`, `kubectl get secrets`) and `--help` run silently. |
 | Writes outside the project | redirections (`>`, `>>`, `&>`, `tee`) and `cp`/`mv`/`ln`/`install`/`rsync`/`touch`/`mkdir`/`sed -i`/`dd of=`/`curl -o` targets outside the project (after resolving `~`, `..`, and symlinks) or built from unresolved variables |
 | Parse uncertainty | unbalanced quotes, `$'...'` with escapes other than `\n`, `\t`, `\r` and quotes (`$'\x72m'` could spell a hidden command), a command name from a variable or substitution, very long commands (heredoc bodies do not count), and heredocs fed to anything but `cat`/`tee`/`git`/`gh`/`jq`-style tools or `python`/`node`-style interpreters (as unchecked as `python -c`, see [Limits](#limits)) |
 
@@ -231,6 +233,7 @@ are themselves a confirmation-required write.
   shell parsing is a purpose-built splitter, not a full POSIX parser; uncertain
   input leans to asking.
 - Unknown/MCP tools are allowed in `auto`.
+- Commands that print a login token rather than a stored secret (`gh auth token`, `az account get-access-token`) run silently: scripts use them all the time to sign in.
 - Writes through `bash` to in-project paths are not checked beyond the rules above
   (the project itself is considered "yours").
 - The session allow-list and the mode live in memory only. The decision log is a temp file (see above).
