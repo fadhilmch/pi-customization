@@ -247,6 +247,20 @@ test("engine folds Pi's saved full file, so the head and errors Pi's own truncat
   assert.equal(r.details.outputDiet.before, tail.length);
 });
 
+test('engine leaves nested calls (codemode scripts) whole, but their edits still invalidate reads', () => {
+  const { diet, ctx } = engine();
+  const nested = { parentToolCallId: 'parent' };
+  assert.equal(diet.onToolResult(bashEv(mk(500), nested), ctx), undefined);
+  const file = { path: 'src/a.js' };
+  const read = (id, extra = {}) => ({ toolName: 'read', toolCallId: id, input: file, content: [{ type: 'text', text: 'const x = 1;\n'.repeat(400) }], isError: false, ...extra });
+  const live = { ...ctx, sessionManager: { ...ctx.sessionManager, buildContextEntries: () => ['r1', 'r2'].map((toolCallId) => ({ type: 'message', message: { role: 'toolResult', toolCallId } })) } };
+  assert.equal(diet.onToolResult(read('r1'), live), undefined);
+  assert.equal(diet.onToolResult(read('n1', nested), live), undefined, 'a script gets the file, not a note');
+  assert.ok(diet.onToolResult(read('r2'), live), 'a repeated top-level read is still deduped');
+  diet.onToolResult({ toolName: 'edit', toolCallId: 'e1', input: file, content: [], ...nested }, live);
+  assert.equal(diet.onToolResult(read('r3'), live), undefined, 'a nested edit makes the earlier read stale');
+});
+
 test('engine leaves allowlisted commands, other tools, small output, disabled and images alone', () => {
   const { diet, ctx } = engine();
   const big = mk(2000);

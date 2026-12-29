@@ -66,6 +66,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Fixed
 
+- `output-diet`: results of nested tool calls (codemode scripts) are left alone. Folding them dropped the structured result, so a script reading `r.output` or `r.exit_code` got `undefined`.
 - `plan-mode`: `notebook_edit` and `bash_bg` starts are blocked while planning (and confirmed, showing the command, under "Approve & keep asking"); tools activated by other extensions, such as `tool_search`, or loaded during planning survive entering and leaving plan mode.
 - `auto-mode`: the branch guard follows `git -C <dir>` instead of the session's own branch.
 - `auto-mode`: commands inside loops, `if` blocks and `{ ...; }` groups, and after `uv run` / `poetry run`, are now classified (before, `for f in a; do rm -rf $f; done` ran without asking). No more false asks for interpreter heredocs, data piped into `python -c`, plain `$'\t'`, and `az` / `gcloud` `--help`.
