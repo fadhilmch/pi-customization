@@ -71,7 +71,6 @@ Things this repo does not do, and does not plan to, because good Pi packages alr
 | Need | Package | Install | Notes |
 |---|---|---|---|
 | Web search and fetch | [`pi-web-access`](https://github.com/nicobailon/pi-web-access) | `pi install npm:pi-web-access` | No name collisions. |
-| MCP servers | [`pi-mcp-adapter`](https://github.com/nicobailon/pi-mcp-adapter) | `pi install npm:pi-mcp-adapter` | No name collisions. |
 | Modal Vim keys | [`pi-vimmode`](https://github.com/pekochan069/pi-vimmode) | `pi install npm:pi-vimmode` | Replaces the old `vim-editor` extension (visual modes, operators, Ex commands, macros, `/vimmode off`). It replaces the editor, so only one editor extension can be active. |
 | Searchable long-term memory | [`pi-memory`](https://github.com/jayzeng/pi-memory) | `pi install npm:pi-memory` | No name collisions. Model-driven memory tools with search; `quick-memory` stays the zero-cost way to add a line to `AGENTS.md`. |
 | No-LLM compaction and recall | [`pi-vcc`](https://github.com/sting8k/pi-vcc) | see its README for the package name | Only replaces `/compact` when you turn it on. |
