@@ -17,6 +17,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Added
 
+- `bg-shell`, `subagent`: an idle agent is woken when a background job or run finishes, with one short message for work that finishes together. Results it already read, stopped jobs and cancelled runs do not wake it, and after 10 automatic turns without user input it waits for you. `"wake": false` in `bg-shell.json` or `subagent.json` turns it off.
 - `subagent`: `"backend": "hc"` in `subagent.json` shows each child as a terminal under its parent in the Herdr app. Off by default; falls back to a plain process.
 - Unattended workers: with `PI_UNATTENDED=1` or a non-empty `FM_TASK_ID`, `ask-user`, `plan-mode`, `subagent` and `notify` register nothing, `git-checkpoint` takes no automatic checkpoints, and `quick-memory` leaves `# ...` messages to the model.
 - `notebook`: `.ipynb` reads render bounded cell source and useful text/error output; `notebook_edit` supports replace/insert/delete with ids for nbformat 4.5+ and clears stale code results.

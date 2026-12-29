@@ -6,6 +6,7 @@ const { loadConfig } = require("./config.js");
 const { capOutput } = require("./output.js");
 const { jobsPanel } = require("./panel.js");
 const { reapStale } = require("./reap.js");
+const { createWaker } = require("./wake.js");
 
 const ACTIONS = ["start", "output", "stop", "list"];
 const Params = Type.Object({
@@ -22,7 +23,8 @@ const Params = Type.Object({
 function lines(produce: (width: number) => string[]) { return { render: produce, invalidate() {} }; }
 
 export default function (pi: ExtensionAPI) {
-  const jobs = createJobs({ maxJobs: loadConfig({ cwd: process.cwd() }).maxJobs });
+  const jobs = createJobs({ maxJobs: loadConfig({ cwd: process.cwd() }).maxJobs, onDone: () => waker.arm() });
+  const waker = createWaker({ pi, customType: "bg-shell-exit", collect: () => jobs.takeExitedNotices().join("\n") });
   let lastState = "";
   let latestCtx: any;
   let statusTimer: ReturnType<typeof setInterval> | undefined;
@@ -76,6 +78,7 @@ export default function (pi: ExtensionAPI) {
             text = `Started ${job.id} · ${job.name} · pid ${job.pid}`;
             details = { id: job.id, name: job.name, state: job.state, runtimeMs: job.runtimeMs, pid: job.pid, logPath: job.logPath };
           }
+          if (job.state === "running" && waker.active) text += "\nYou will be woken when it exits.";
         } else if (params.action === "output") {
           const job = await jobs.output(params.id, params.filter);
           text = `${job.id} · ${job.state}${job.text ? `\n${job.text}` : "\nNo new output."}`;
@@ -127,11 +130,12 @@ export default function (pi: ExtensionAPI) {
       if (!deferredNotified && ctx?.hasUI) ctx.ui.notify(registered ? "bash_bg is deferred; tool_search was activated so it can still be discovered." : "tool_search is unavailable; bash_bg was activated directly.", "info");
       deferredNotified = true;
     }
+    waker.start(ctx, cfg.wake);
     await status(ctx);
     try { reapStale(); } catch {}
     if (statusTimer) clearInterval(statusTimer);
     statusTimer = setInterval(() => { if (latestCtx) void status(latestCtx); }, 1000);
     statusTimer.unref();
   });
-  pi.on("session_shutdown", async () => { if (statusTimer) clearInterval(statusTimer); await jobs.cleanup(); if (latestCtx?.hasUI) latestCtx.ui.setStatus("bg-shell", undefined); });
+  pi.on("session_shutdown", async () => { waker.stop(); if (statusTimer) clearInterval(statusTimer); await jobs.cleanup(); if (latestCtx?.hasUI) latestCtx.ui.setStatus("bg-shell", undefined); });
 }

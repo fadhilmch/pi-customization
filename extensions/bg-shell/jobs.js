@@ -8,8 +8,9 @@ const { createLog } = require('./buffer.js');
 const { createMatcher } = require('./regex.js');
 
 const WAIT_TAIL = 20000;
+const CLOSE_GRACE_MS = 1000; // a surviving grandchild can hold the pipes open; do not wait for it
 
-function createJobs({ root, spawnProcess = spawn, fsApi = fs, now = Date.now, maxJobs = 5, pollMs = 40 } = {}) {
+function createJobs({ root, spawnProcess = spawn, fsApi = fs, now = Date.now, maxJobs = 5, pollMs = 40, onDone = () => {} } = {}) {
   let dirPromise;
   let nextId = 1;
   let reservations = 0;
@@ -52,7 +53,7 @@ function createJobs({ root, spawnProcess = spawn, fsApi = fs, now = Date.now, ma
         stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
       });
     } catch (error) { reservations--; throw error; }
-    const job = { id, name: String(name || command).slice(0, 100), command, child, log, startedAt: now(), exitCode: null, signal: null, runtimeMs: 0, exitedSinceLook: false, stopPromise: null };
+    const job = { id, name: String(name || command).slice(0, 100), command, child, log, startedAt: now(), exitCode: null, signal: null, runtimeMs: 0, exitedSinceLook: false, done: false, stopPromise: null };
     jobs.set(id, job);
     reservations--;
     let outputChain = Promise.resolve();
@@ -60,19 +61,30 @@ function createJobs({ root, spawnProcess = spawn, fsApi = fs, now = Date.now, ma
     const append = (chunk) => { outputChain = outputChain.then(() => log.write(chunk)).catch((error) => { job.logError = error; }); job.outputChain = outputChain; };
     child.stdout?.on('data', append);
     child.stderr?.on('data', append);
+    // Done: exited with all output logged. stop() reports its own result, so it leaves no notice.
+    let resolveFinished;
+    job.finished = new Promise((resolve) => { resolveFinished = resolve; });
+    const finish = () => {
+      if (job.done) return;
+      job.done = true;
+      resolveFinished();
+      if (job.stopPromise) return;
+      job.exitedSinceLook = true;
+      onDone();
+    };
     child.once('error', (error) => {
       job.failed = String(error?.message || error);
-      job.exitedSinceLook = true;
       if (child.pid === undefined) job.closed = true;
+      finish();
     });
     child.once('exit', (code, sig) => {
       job.exitCode = code;
       job.signal = sig;
       job.runtimeMs = now() - job.startedAt;
-      job.exitedSinceLook = true;
+      setTimeout(finish, CLOSE_GRACE_MS).unref();
     });
     child.once('close', () => {
-      outputChain.finally(() => { job.closed = true; });
+      outputChain.finally(() => { job.closed = true; finish(); });
     });
     // Listeners are attached before any await: a fast job can exit (and close) before the next tick.
     // Lets a later Pi process reap this job if Pi is killed without a clean shutdown.
@@ -124,16 +136,18 @@ function createJobs({ root, spawnProcess = spawn, fsApi = fs, now = Date.now, ma
     const job = jobs.get(id);
     if (!job) throw new Error(`Unknown background job: ${id}`);
     const matcher = filter ? createMatcher(filter, 'filter') : undefined;
+    if (state(job) !== 'running') await job.finished; // so an exit status always comes with the last output
     await job.outputChain;
-    // Checked before reading: a job that closes during the read may have written more than this read returns.
-    const closed = job.closed;
+    // Taken before reading: a job that ends during the read may have written more than this read returns.
+    const { done, closed } = job;
+    const seen = info(job);
     // With a filter, hold back a trailing partial line until it completes or the job closes.
     let text = await job.log.read({ wholeLines: Boolean(matcher) });
     if (closed) text += job.log.flush();
     if (matcher) text = matcher.filterLines(text);
     // The model has now seen everything the job wrote, so the exit notice would repeat it.
-    if (closed) job.exitedSinceLook = false;
-    return { ...info(job), text, logPath: job.log.file };
+    if (done) job.exitedSinceLook = false;
+    return { ...seen, text, logPath: job.log.file };
   }
 
   async function stop(id, { graceMs = 5000 } = {}) {
@@ -191,7 +205,8 @@ function createJobs({ root, spawnProcess = spawn, fsApi = fs, now = Date.now, ma
     for (const job of jobs.values()) if (job.exitedSinceLook) {
       job.exitedSinceLook = false;
       const what = job.failed ? `failed: ${job.failed}` : job.exitCode !== null ? `exited with code ${job.exitCode}` : `was stopped by ${job.signal}`;
-      notices.push(`Background job ${job.id} (${job.name}) ${what}. Read it with bash_bg output.`);
+      const after = job.failed ? '' : ` after ${Math.round(job.runtimeMs / 1000)}s`;
+      notices.push(`Background job ${job.id} (${job.name.replace(/\s+/g, ' ')}) ${what}${after}. Read it with bash_bg output.`);
     }
     return notices;
   }

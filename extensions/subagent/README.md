@@ -86,6 +86,8 @@ subagent_wait { ids: ["bg-1"], cancel: true }          stop them
 
   Finished reports obey the same output caps as foreground calls (several at once share about twice `maxOutputChars`). When a background run ends, `subagent:finished` is emitted on `pi.events` with `{ id, label, status: "done" | "failed" | "cancelled", agents, durationMs, cost, summary, worktrees: [{ branch, path }] }`, so another extension (for example `notify`) can react. Nothing in this repo listens to it yet.
 
+  An idle agent is woken when a background run finishes or fails: it gets a one-line notice (id, label, status, run time) and starts a turn, in which it collects the report. A busy agent is told after its current work. Runs that were already collected or cancelled cause no notice, and runs finishing within 1.5 seconds share one. After 10 automatic turns without input from you, or after you interrupt the agent, the notice no longer starts a turn until you write. Only in the TUI and RPC mode; turn it off with `"wake": false`.
+
 ### Bundled agents
 
 | Agent | Tools | Defaults | Use it for |
@@ -160,7 +162,8 @@ System prompt for the agent. Say what to look for and how to format the report.
   "maxSpawns": 64,
   "maxTurns": { "scout": 20 },
   "exposure": "direct",
-  "backend": "process"
+  "backend": "process",
+  "wake": true
 }
 ```
 
@@ -171,6 +174,7 @@ System prompt for the agent. Say what to look for and how to format the report.
 - `timeoutMinutes`: kills a child that runs too long (0 = no limit). `maxDepth`: how deep delegation may go. The default of 1 means a child cannot start its own subagents.
 
 - `backend`: `"process"` (default) or `"hc"`, see [Show children in Herdr](#show-children-in-herdr).
+- `wake`: start a turn when a background run finishes while the agent is idle (default `true`).
 
 In an [unattended worker](../../README.md#unattended-workers) (`PI_UNATTENDED=1` or `FM_TASK_ID` set) neither the tools nor `/agents` are registered: a worker does its task itself, without helpers its supervisor cannot see.
 
@@ -201,7 +205,7 @@ Each call spawns `pi --mode json -p --no-session -ne -ns --no-mcp [--model] [--t
 - **Live widget.** While any child runs, a widget below the editor lists one row per running child: name, tool count and cost so far. It updates as the child's events arrive and is removed when nothing is running.
 - **Budget sharing.** A single call may return up to the smallest of the agent's `maxOutput`, `maxOutputChars`, and (in parallel mode) `max(1500, 2 * maxOutputChars / number of tasks)` characters.
 
-Files: `agents.js` (frontmatter, discovery), `config.js`, `args.js` (child command line), `run.js` (spawn and event parsing), `output.js` (caps, usage), `render.js`, `dispatch.js` (validation, modes), `worktree.js` (git isolation), `background.js` (run registry, wait text, finish event), `widget.js` (live rows), `hc.js` and `hc-runner.js` (Herdr backend), `index.ts` (wiring). The tests in `tests/` run real child processes against a fake `pi`.
+Files: `agents.js` (frontmatter, discovery), `config.js`, `args.js` (child command line), `run.js` (spawn and event parsing), `output.js` (caps, usage), `render.js`, `dispatch.js` (validation, modes), `worktree.js` (git isolation), `background.js` (run registry, wait text, finish event), `wake.js` (turn on finish, same file as in `bg-shell`), `widget.js` (live rows), `hc.js` and `hc-runner.js` (Herdr backend), `index.ts` (wiring). The tests in `tests/` run real child processes against a fake `pi`.
 
 ## Limits
 

@@ -15,19 +15,28 @@ The `bash_bg` tool has four actions:
 - `stop`: send TERM to the process group and KILL after the grace period.
 - `list`: show every job and its state.
 
-Use `/jobs` to inspect jobs in a TUI overlay. A background job's exit is mentioned once before the next model turn, unless `output` already read it to the end or `stop` ended it; the tool never starts a turn by itself.
+Use `/jobs` to inspect jobs in a TUI overlay.
+
+### Waking the agent
+
+When a job exits, the agent gets one short message (id, name, exit status, run time) and starts a turn, so it does not have to `sleep` or wait for you to type.
+
+- A busy agent is told after its current work, or after compaction. Jobs finishing within 1.5 seconds share one message.
+- There is no message for a job that `output` already read to the end, that `stop` ended, or that ends with the session. A server that keeps running causes nothing.
+- After 10 automatic turns without input from you, or after you interrupt the agent, results are still added to the conversation but do not start a turn until you write. This bounds the cost of a model that keeps restarting a crashing job.
+- It needs the TUI or RPC mode. In print and JSON mode the exit is only mentioned before the next prompt, as it is everywhere with `"wake": false`.
 
 ## Config
 
 Optional user config in `~/.pi/agent/bg-shell.json`:
 
 ```json
-{ "maxJobs": 5, "maxChars": 8000, "exposure": "direct" }
+{ "maxJobs": 5, "maxChars": 8000, "exposure": "direct", "wake": true }
 ```
 
 `maxJobs` is capped at 5. A project `.pi/bg-shell.json` may lower `maxJobs` or `maxChars`, never raise either limit. Output always includes a path to the full log when capped. Logs are created with mode `0600` in a temporary directory and removed on session shutdown.
 
-Set user-level `exposure` to `"deferred"` to discover `bash_bg` through `tool_search` when needed. Project config cannot change exposure.
+Set user-level `exposure` to `"deferred"` to discover `bash_bg` through `tool_search` when needed. Set `wake` to `false` to stop job exits from starting a turn. Project config cannot change either.
 
 ## How it works
 

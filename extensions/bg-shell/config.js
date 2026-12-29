@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const DEFAULTS = Object.freeze({ maxJobs: 5, maxChars: 8000, exposure: 'direct' });
+const DEFAULTS = Object.freeze({ maxJobs: 5, maxChars: 8000, exposure: 'direct', wake: true });
 function object(value) { return value && typeof value === 'object' && !Array.isArray(value); }
 function read(readFile, file) { try { return JSON.parse(readFile(file, 'utf8')); } catch { return undefined; } }
 function agentDir(env = process.env, home = os.homedir()) {
@@ -15,6 +15,7 @@ function mergeConfig(user, project) {
   const cfg = { ...DEFAULTS };
   if (object(user)) {
     cfg.exposure = ['direct', 'deferred'].includes(user.exposure) ? user.exposure : DEFAULTS.exposure;
+    cfg.wake = user.wake !== false;
     if (Number.isInteger(user.maxJobs)) cfg.maxJobs = Math.max(1, Math.min(5, user.maxJobs));
     if (Number.isInteger(user.maxChars)) cfg.maxChars = Math.max(256, Math.min(8000, user.maxChars));
   }
