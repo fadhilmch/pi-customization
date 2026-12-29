@@ -11,6 +11,10 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - `auto-mode`: the prompt says why a call is risky and which part of a long command triggered it.
 - `auto-mode`: unattended workers (`PI_UNATTENDED=1` or `FM_TASK_ID`) get risky calls blocked with instructions instead of a dialog nobody answers.
 
+### Fixed
+
+- `bg-shell`: a filtered `output` read that overlapped the job's exit could lose its last line and drop the exit notice. The test suite no longer depends on fixed delays.
+
 ### Added
 
 - `subagent`: `"backend": "hc"` in `subagent.json` shows each child as a terminal under its parent in the Herdr app. Off by default; falls back to a plain process.

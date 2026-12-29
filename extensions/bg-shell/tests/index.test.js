@@ -64,8 +64,8 @@ test('exit notices appear on only the next pre-agent hook', async (t) => {
   const registered = {}; const handlers = {};
   loadExtension(path.join(__dirname, '..', 'index.ts'))({ registerTool: (tool) => { registered[tool.name] = tool; }, registerCommand() {}, on: (name, fn) => { (handlers[name] ||= []).push(fn); } });
   await registered.bash_bg.execute('id', { action: 'start', command: 'exit 7' }, undefined, undefined, { cwd: dir });
-  await new Promise((resolve) => setTimeout(resolve, 100));
-  const first = await handlers.before_agent_start[0]({}, { hasUI: false });
+  let first;
+  for (const deadline = Date.now() + 15000; !first && Date.now() < deadline; await new Promise((resolve) => setTimeout(resolve, 20))) first = await handlers.before_agent_start[0]({}, { hasUI: false });
   const second = await handlers.before_agent_start[0]({}, { hasUI: false });
   assert.match(first.message.content, /exited with code 7/);
   assert.equal(second, undefined);

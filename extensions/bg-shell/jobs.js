@@ -125,12 +125,14 @@ function createJobs({ root, spawnProcess = spawn, fsApi = fs, now = Date.now, ma
     if (!job) throw new Error(`Unknown background job: ${id}`);
     const matcher = filter ? createMatcher(filter, 'filter') : undefined;
     await job.outputChain;
+    // Checked before reading: a job that closes during the read may have written more than this read returns.
+    const closed = job.closed;
     // With a filter, hold back a trailing partial line until it completes or the job closes.
     let text = await job.log.read({ wholeLines: Boolean(matcher) });
-    if (job.closed) text += job.log.flush();
+    if (closed) text += job.log.flush();
     if (matcher) text = matcher.filterLines(text);
     // The model has now seen everything the job wrote, so the exit notice would repeat it.
-    if (job.closed) job.exitedSinceLook = false;
+    if (closed) job.exitedSinceLook = false;
     return { ...info(job), text, logPath: job.log.file };
   }
 
