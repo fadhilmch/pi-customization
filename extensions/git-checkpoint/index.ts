@@ -32,6 +32,10 @@ export default function (pi: ExtensionAPI) {
   let pending: any;
   let navigating = false; // set while /rewind itself navigates the tree, so the tree hook does not prompt a second time
 
+  // Refs are shared by every worktree of a repo, so an unattended worker's checkpoints would fill the user's
+  // /rewind list and prune their own ones, and nobody is there to rewind the worker.
+  const unattended = process.env.PI_UNATTENDED === "1" || Boolean(process.env.FM_TASK_ID);
+
   const sessionId = (ctx: ExtensionContext): string => ctx.sessionManager.getSessionId();
 
   function setStatus(ctx: ExtensionContext, text: string | undefined) {
@@ -42,7 +46,7 @@ export default function (pi: ExtensionAPI) {
   // turn_start fires after every tool round-trip, which would create many near-identical snapshots.
   pi.on("before_agent_start", async (event, ctx) => {
     pending = undefined;
-    if (event.messageType !== "user") return;
+    if (unattended || event.messageType !== "user") return;
     try {
       const res = await ck.createCheckpoint(ctx.cwd, {
         session: sessionId(ctx),

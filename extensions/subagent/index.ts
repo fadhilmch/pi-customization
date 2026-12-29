@@ -50,6 +50,8 @@ Project agents from .pi/agents load in trusted projects; /agents lists everythin
 const WIDGET_KEY = "subagent";
 
 export default function (pi: ExtensionAPI) {
+  // An unattended worker is itself a delegate: no nested helpers its supervisor cannot see.
+  if (process.env.PI_UNATTENDED === "1" || process.env.FM_TASK_ID) return;
   // Children start with -ne, so this normally never loads in one; the depth check covers configs that add it back.
   const { config: startConfig } = loadConfig();
   let deferredNotified = false;

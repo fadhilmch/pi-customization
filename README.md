@@ -52,6 +52,19 @@ Limits: the templates assume `git` (and, for `/pr`, a local base branch; they do
 
 Themes: `claude-dark` (Claude Code's dark palette, shipped inside `claude-look`) and `midnight-aurora` (neon pink/teal/lime, in `themes/`).
 
+## Unattended workers
+
+When another agent starts Pi in a terminal and supervises it, nobody answers dialogs. Set `PI_UNATTENDED=1` for such a session; a non-empty `FM_TASK_ID`, which [firstmate](https://github.com/kunchenguid/firstmate) sets for its ship and scout workers, does the same. The session you talk to yourself should have neither, and keeps everything.
+
+| Extension | When unattended |
+|---|---|
+| `ask-user`, `plan-mode`, `subagent` | Not loaded: no `ask_user`, no plan mode (`pi --plan` stops with an unknown option error), no nested helpers. The model puts questions in its reply or wherever its instructions say. |
+| `notify` | Silent. |
+| `git-checkpoint` | Takes no automatic checkpoints. They are shared by all worktrees of a repo, so workers would push your own out of `/rewind`. |
+| `quick-memory` | A message starting with `# ` goes to the model instead of opening the "remember" dialog. |
+
+The others work as usual; none of them waits for a person. For `auto-mode`, see its README.
+
 ## Keeping tool definitions small
 
 `/context` shows active tools and their estimated token sizes. These user configs support `exposure: "direct"` (default) or `"deferred"`: `ask-user.json`, `subagent.json`, `bg-shell.json`, and `notebook.json` in `~/.pi/agent/`. `direct` means the tool is declared to the model while active; for `ask_user` and `subagent` (tools that ask the user or orchestrate processes) it is registered as Pi's `model-only`, so codemode scripts cannot call them. Project config cannot change exposure. The `todo` and `exit_plan_mode` tools are not part of this setting.

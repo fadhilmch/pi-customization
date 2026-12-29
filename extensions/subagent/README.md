@@ -169,6 +169,8 @@ System prompt for the agent. Say what to look for and how to format the report.
 - `maxTurns`: per-agent turn limit that overrides the agent file (1 to 1000). `maxSpawns`: how many children one session may start across all calls, background ones included (default 64, reset when a session starts); a call that would go over is refused.
 - `timeoutMinutes`: kills a child that runs too long (0 = no limit). `maxDepth`: how deep delegation may go. The default of 1 means a child cannot start its own subagents.
 
+In an [unattended worker](../../README.md#unattended-workers) (`PI_UNATTENDED=1` or `FM_TASK_ID` set) neither the tools nor `/agents` are registered: a worker does its task itself, without helpers its supervisor cannot see.
+
 There is deliberately no project-level config: it could add extensions to every child.
 
 `exposure` is `"direct"` (default) or `"deferred"`. `direct` registers `subagent` as Pi's `model-only` tool: declared to the model while active, never callable from codemode scripts or other tools (it orchestrates processes, so scripts should not start it). `deferred` hides it from the model until `tool_search` finds it; if `tool_search` is not installed, `subagent` is activated directly instead.

@@ -7,6 +7,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
 
+// The unattended tests set these; a supervised worker running this suite has FM_TASK_ID set already.
+delete process.env.FM_TASK_ID;
+delete process.env.PI_UNATTENDED;
+
 const canStrip = typeof Module.stripTypeScriptTypes === 'function';
 const skip = !canStrip && 'needs Module.stripTypeScriptTypes';
 
@@ -107,3 +111,18 @@ test('a write tool re-added during plan mode is not carried out of it by the uni
   await h.pi.cmd.plan.handler('off', h.ctx);
   assert.ok(!h.pi.active.includes('write'));
 });
+
+// Runs fn once per way of marking a session unattended.
+async function unattended(fn) {
+  for (const [key, value] of [['PI_UNATTENDED', '1'], ['FM_TASK_ID', 'fix-login-k3']]) {
+    process.env[key] = value;
+    try { await fn(); } finally { delete process.env[key]; }
+  }
+}
+
+test('unattended: no plan tool, command or gate, even for a session saved in plan mode', { skip }, () => unattended(() => {
+  const h = setup({ entries: [{ type: 'custom', customType: 'plan-mode', data: { enabled: true } }], flag: true });
+  assert.deepEqual(h.pi.tools, {});
+  assert.deepEqual(h.pi.handlers, {});
+  assert.equal(h.pi.cmd, undefined);
+}));

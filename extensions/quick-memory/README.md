@@ -68,7 +68,7 @@ Not treated as a note: `## headings`, `#hashtag`, text that merely contains `#`,
 
 ## Config
 
-None. (Both checks are always on.)
+None. (Both checks are always on.) In an [unattended worker](../../README.md#unattended-workers) (`PI_UNATTENDED=1` or `FM_TASK_ID` set) `# ...` is sent to the model, since it is the supervisor typing.
 
 ## How it works
 

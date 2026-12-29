@@ -6,6 +6,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Added
 
+- Unattended workers: with `PI_UNATTENDED=1` or a non-empty `FM_TASK_ID`, `ask-user`, `plan-mode`, `subagent` and `notify` register nothing, `git-checkpoint` takes no automatic checkpoints, and `quick-memory` leaves `# ...` messages to the model.
 - `notebook`: `.ipynb` reads render bounded cell source and useful text/error output; `notebook_edit` supports replace/insert/delete with ids for nbformat 4.5+ and clears stale code results.
 - `bg-shell`: `bash_bg` starts, reads, lists and stops background shell jobs, with readiness waits, incremental logs, folded output, process-group cleanup, exit notices and `/jobs`.
 - `bench/auto-mode` (labelled command fixtures, reports false asks and misses) and `bench/output-diet` (tokens saved per folder), both local scripts with their own README; `tests/bench.test.js` covers them.

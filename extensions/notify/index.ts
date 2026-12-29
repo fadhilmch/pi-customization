@@ -7,6 +7,8 @@ const { loadConfig, shouldNotify, buildSettled, buildError, buildPrompt, notifyA
 const { isTerminalFocused } = require("./focus.js");
 
 export default function (pi: ExtensionAPI) {
+  // An unattended session reports to its supervisor, which is the one that tells the user.
+  if (process.env.PI_UNATTENDED === "1" || process.env.FM_TASK_ID) return;
   let startedAt = 0;
   let lastError: string | undefined; // set by agent_end when the last assistant turn failed
   let promptTimer: ReturnType<typeof setTimeout> | undefined;
