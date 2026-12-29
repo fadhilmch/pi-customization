@@ -19,6 +19,7 @@ const DEFAULTS = Object.freeze({
   maxDepth: 1, // children cannot delegate further
   exposure: 'direct',
   maxSpawns: 64, // children started per session, across all calls
+  backend: 'process', // 'hc': show children as Herdr terminals when Pi itself runs in one
 });
 
 function int(v, fallback, min, max) {
@@ -62,6 +63,7 @@ function parseConfig(raw) {
     maxDepth: int(raw.maxDepth, DEFAULTS.maxDepth, 0, 3),
     exposure: ['direct', 'deferred'].includes(raw.exposure) ? raw.exposure : DEFAULTS.exposure,
     maxSpawns: int(raw.maxSpawns, DEFAULTS.maxSpawns, 1, 1000),
+    backend: raw.backend === 'hc' ? 'hc' : DEFAULTS.backend,
   };
 }
 

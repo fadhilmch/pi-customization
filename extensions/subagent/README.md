@@ -159,7 +159,8 @@ System prompt for the agent. Say what to look for and how to format the report.
   "maxDepth": 1,
   "maxSpawns": 64,
   "maxTurns": { "scout": 20 },
-  "exposure": "direct"
+  "exposure": "direct",
+  "backend": "process"
 }
 ```
 
@@ -169,11 +170,19 @@ System prompt for the agent. Say what to look for and how to format the report.
 - `maxTurns`: per-agent turn limit that overrides the agent file (1 to 1000). `maxSpawns`: how many children one session may start across all calls, background ones included (default 64, reset when a session starts); a call that would go over is refused.
 - `timeoutMinutes`: kills a child that runs too long (0 = no limit). `maxDepth`: how deep delegation may go. The default of 1 means a child cannot start its own subagents.
 
+- `backend`: `"process"` (default) or `"hc"`, see [Show children in Herdr](#show-children-in-herdr).
+
 In an [unattended worker](../../README.md#unattended-workers) (`PI_UNATTENDED=1` or `FM_TASK_ID` set) neither the tools nor `/agents` are registered: a worker does its task itself, without helpers its supervisor cannot see.
 
 There is deliberately no project-level config: it could add extensions to every child.
 
 `exposure` is `"direct"` (default) or `"deferred"`. `direct` registers `subagent` as Pi's `model-only` tool: declared to the model while active, never callable from codemode scripts or other tools (it orchestrates processes, so scripts should not start it). `deferred` hides it from the model until `tool_search` finds it; if `tool_search` is not installed, `subagent` is activated directly instead.
+
+### Show children in Herdr
+
+With `"backend": "hc"`, and only when Pi itself runs in a Herdr terminal (`HC_TERMINAL_ID` is set), each child gets its own terminal through `hc run`. It appears under its parent in the sidebar with a live transcript: the task, one line per tool call and the text the child writes. You can watch it, not type to it: the child is still a one-shot `pi -p`. Closing the terminal stops the child and the run is reported as failed.
+
+Everything else is the same, because the screen is only a view: `hc-runner.js` in that terminal starts the child and passes its JSON stream, exit code and kill signals over a private unix socket. The report cap, usage, turn limit, timeout, abort and worktrees are unchanged. The terminal is removed when the child ends, and the child is killed if the parent Pi crashes. If `hc` fails or the terminal is not up within 10 seconds, the child starts directly as with `"process"`. It is also skipped on Windows and when Pi is a compiled binary rather than run by Node or Bun. `hc wait --children` in the parent's terminal counts these children too.
 
 ## How it works
 
@@ -192,7 +201,7 @@ Each call spawns `pi --mode json -p --no-session -ne -ns --no-mcp [--model] [--t
 - **Live widget.** While any child runs, a widget below the editor lists one row per running child: name, tool count and cost so far. It updates as the child's events arrive and is removed when nothing is running.
 - **Budget sharing.** A single call may return up to the smallest of the agent's `maxOutput`, `maxOutputChars`, and (in parallel mode) `max(1500, 2 * maxOutputChars / number of tasks)` characters.
 
-Files: `agents.js` (frontmatter, discovery), `config.js`, `args.js` (child command line), `run.js` (spawn and event parsing), `output.js` (caps, usage), `render.js`, `dispatch.js` (validation, modes), `worktree.js` (git isolation), `background.js` (run registry, wait text, finish event), `widget.js` (live rows), `index.ts` (wiring). The tests in `tests/` run real child processes against a fake `pi`.
+Files: `agents.js` (frontmatter, discovery), `config.js`, `args.js` (child command line), `run.js` (spawn and event parsing), `output.js` (caps, usage), `render.js`, `dispatch.js` (validation, modes), `worktree.js` (git isolation), `background.js` (run registry, wait text, finish event), `widget.js` (live rows), `hc.js` and `hc-runner.js` (Herdr backend), `index.ts` (wiring). The tests in `tests/` run real child processes against a fake `pi`.
 
 ## Limits
 
