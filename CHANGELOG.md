@@ -14,6 +14,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Added
 
+- `auto-mode`: `/yolo` and `pi --yolo` turn prompts off for the session (the existing `off` mode under a clearer name; `off` still works). Catastrophic commands and your `deny` rules stay blocked, and what would have asked is logged as `allowed (yolo)`. A model starting `pi --yolo` from bash asks every time.
 - `subagent`: `"backend": "hc"` in `subagent.json` shows each child as a terminal under its parent in the Herdr app. Off by default; falls back to a plain process.
 - Unattended workers: with `PI_UNATTENDED=1` or a non-empty `FM_TASK_ID`, `ask-user`, `plan-mode`, `subagent` and `notify` register nothing, `git-checkpoint` takes no automatic checkpoints, and `quick-memory` leaves `# ...` messages to the model.
 - `notebook`: `.ipynb` reads render bounded cell source and useful text/error output; `notebook_edit` supports replace/insert/delete with ids for nbformat 4.5+ and clears stale code results.

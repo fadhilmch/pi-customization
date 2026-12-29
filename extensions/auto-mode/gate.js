@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { classifyToolCall } = require('./classify.js');
 const { spawnSync } = require('node:child_process');
-const { loadConfig, MODES } = require('./config.js');
+const { loadConfig, MODES, modeName } = require('./config.js');
 const { appendDecision, readDecisions, formatLog, formatTest } = require('./decision-log.js');
 
 const ALLOW_ONCE = 'Allow once';
@@ -20,6 +20,7 @@ function createState(overrides = {}) {
     config: null,
     configCwd: null,
     modeFromUser: false, // true once the user switched mode at runtime
+    beforeYolo: 'auto', // the mode /yolo goes back to
     sessionAllow: new Set(),
     home: os.homedir(),
     env: process.env,
@@ -42,7 +43,8 @@ function ensureConfig(state, cwd) {
 }
 
 function statusText(mode, unattended) {
-  const text = mode === 'auto' ? '⏵⏵ auto mode' : mode === 'ask' ? '⏸ ask mode (confirm all)' : '⚠ auto-mode off';
+  if (mode === 'off') return `⚠ YOLO: no prompts${unattended ? ' (unattended)' : ''}`;
+  const text = mode === 'auto' ? '⏵⏵ auto mode' : '⏸ ask mode (confirm all)';
   return unattended ? `${text} (unattended: blocks instead of asking)` : text;
 }
 
@@ -88,23 +90,34 @@ function parseModeArg(arg) {
     return body ? { test: { tool, text: body } } : { error: 'Usage: /auto test "<command>" | /auto test write <path>' };
   }
   if (a === 'test') return { error: 'Usage: /auto test "<command>" | /auto test write <path>' };
-  if (MODES.includes(a)) return { mode: a };
+  if (MODES.includes(modeName(a))) return { mode: modeName(a) };
   if (a === 'status') return { status: true };
-  return { error: `Unknown mode "${a}". Use: /auto [auto|ask|off|status|log [n]|test "<cmd>"]` };
+  return { error: `Unknown mode "${a}". Use: /auto [auto|ask|yolo|status|log [n]|test "<cmd>"]` };
 }
 
 function showStatus(state, ctx) {
   if (ctx && ctx.ui && typeof ctx.ui.setStatus === 'function') ctx.ui.setStatus(STATUS_KEY, statusText(state.mode, isUnattended(state.env)));
 }
 
+// `/yolo` toggles; `/yolo on` and `/yolo off` say which. Returns the mode to switch to, or null for anything else.
+function yoloTarget(state, arg) {
+  const a = String(arg || '').trim().toLowerCase();
+  if (!['', 'on', 'off'].includes(a)) return null;
+  const on = a ? a === 'on' : state.mode !== 'off';
+  return on ? 'off' : state.mode === 'off' ? state.beforeYolo : state.mode;
+}
+
+const YOLO_NOTE = 'YOLO on: nothing asks. Still blocked: deleting or re-permissioning /, ~ and system folders, formatting disks, fork bombs, and your own deny rules. Review with /auto log';
+
 function setMode(state, mode, ctx, { notify = true } = {}) {
+  if (mode === 'off' && state.mode !== 'off') state.beforeYolo = state.mode;
   state.mode = mode;
   state.modeFromUser = true;
   showStatus(state, ctx);
   if (notify && ctx && ctx.ui && typeof ctx.ui.notify === 'function') {
     const note = mode === 'auto' ? 'auto mode: risky actions ask, the rest run freely'
       : mode === 'ask' ? 'ask mode: every bash/write/edit asks'
-        : 'auto-mode OFF: nothing asks (catastrophic commands are still blocked)';
+        : YOLO_NOTE;
     ctx.ui.notify(note, mode === 'off' ? 'warning' : 'info');
   }
 }
@@ -143,6 +156,7 @@ const RISKS = {
   remote: 'reaches another machine',
   'pipe-to-shell': 'runs code nobody has reviewed',
   publish: 'makes a release public',
+  'yolo-launch': 'the new agent would run everything without asking anyone',
   sudo: 'runs with administrator rights',
   'kill-broad': 'may stop processes that are not ours',
 };
@@ -174,7 +188,8 @@ function promptTitle(event, decision) {
 
 function classifyWith(state, cwd, toolName, input) {
   return classifyToolCall(toolName, input, {
-    cwd, mode: state.mode, config: state.config, home: state.home, env: state.env, tmpRoots: state.tmpRoots, unattended: isUnattended(state.env), git: gitQuery,
+    cwd, mode: state.mode, config: state.config, home: state.home, env: state.env, tmpRoots: state.tmpRoots, unattended: isUnattended(state.env),
+    git: state.mode === 'off' ? undefined : gitQuery, // yolo decides nothing with it, so skip the lookups
     currentBranch: (dir) => currentBranch(state, dir ? path.resolve(cwd, dir) : cwd),
   });
 }
@@ -194,7 +209,7 @@ function runTest(state, ctx, { tool, text }) {
   const cwd = (ctx && ctx.cwd) || process.cwd();
   ensureConfig(state, cwd);
   const input = tool === 'bash' ? { command: text } : { path: text, content: '' };
-  say(ctx, formatTest(tool, input, classifyWith(state, cwd, tool, input), state.mode));
+  say(ctx, formatTest(tool, input, classifyWith(state, cwd, tool, input), state.mode === 'off' ? 'yolo' : state.mode));
 }
 
 // Returns undefined to allow, or {block:true, reason} to block (Pi tool_call result).
@@ -204,7 +219,7 @@ async function gate(event, ctx, state) {
   const decision = classifyWith(state, cwd, event.toolName, event.input);
   const record = (outcome) => appendDecision(state, ctx, event.toolName, event.input, decision, outcome);
 
-  if (decision.action === 'allow') { record(null); return undefined; }
+  if (decision.action === 'allow') { record(decision.findings.length ? 'allowed (yolo)' : null); return undefined; }
 
   if (decision.action === 'deny') {
     record(null);
@@ -256,6 +271,6 @@ async function gate(event, ctx, state) {
 }
 
 module.exports = {
-  createState, ensureConfig, isUnattended, gate, showLog, runTest, setMode, nextMode, parseModeArg, showStatus, statusText, preview,
+  createState, ensureConfig, isUnattended, gate, showLog, runTest, setMode, yoloTarget, YOLO_NOTE, nextMode, parseModeArg, showStatus, statusText, preview,
   ALLOW_ONCE, ALLOW_SESSION, DENY, STATUS_KEY,
 };

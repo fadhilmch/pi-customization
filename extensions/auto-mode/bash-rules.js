@@ -829,6 +829,10 @@ function classifySegment(seg, ctx, depth, out) {
       break;
     }
     case 'gh': ghRules(args, out); break;
+    case 'pi':
+      // Only a person turns prompts off, so a model starting a child agent that way asks every time.
+      if (args.some((a) => /^--yolo(=|$)|^\/(yolo|auto\s+(yolo|off))\b/i.test(a))) out.findings.push(Object.assign(mk('yolo-launch', 'starts a Pi agent in yolo mode (no prompts)', '', 'high'), { once: true }));
+      break;
     case 'curl': case 'wget': {
       curlRules(cmd, args, out, ctx);
       const o = cmd === 'curl' ? optValue(args, ['-o'], ['--output']) : optValue(args, ['-O', '-P'], ['--output-document', '--directory-prefix']);

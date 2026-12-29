@@ -32,7 +32,7 @@ From npm (once published): `pi install npm:@fadhilmch/pi-auto-mode`. See the [ro
 
 ## Usage
 
-Commands: `/auto`, `/auto auto|ask|off|status`, `/auto log [n]`, `/auto test "<cmd>"`, shortcut `ctrl+alt+a`.
+Commands: `/yolo`, `/auto`, `/auto auto|ask|yolo|status`, `/auto log [n]`, `/auto test "<cmd>"`, shortcut `ctrl+alt+a`, flag `pi --yolo`.
 
 ### Modes
 
@@ -40,10 +40,10 @@ Commands: `/auto`, `/auto auto|ask|off|status`, `/auto log [n]`, `/auto test "<c
 | --- | --- |
 | `auto` (default) | Classify each tool call. Safe calls run silently, risky ones ask, risky ones with no UI are blocked. |
 | `ask` | Confirm every `bash` / `powershell` / `write` / `edit` call (and unknown/MCP tools). Plain reads still run. |
-| `off` | Never ask. Catastrophic commands (below) and your own `deny` rules are still hard-blocked. |
+| `yolo` (alias `off`) | Never ask. Catastrophic commands (below) and your own `deny` rules are still hard-blocked. |
 
-Switch with `/auto` (no argument cycles `auto > ask > off`), `/auto auto`,
-`/auto ask`, `/auto off`, `/auto status`, or the shortcut **Ctrl+Alt+A**
+Switch with `/auto` (no argument cycles `auto > ask > yolo`), `/auto auto`,
+`/auto ask`, `/auto yolo`, `/auto status`, or the shortcut **Ctrl+Alt+A**
 (same cycle). Ctrl+Alt+A is not bound by any Pi default; Shift+Tab is left
 alone because Pi uses it for the thinking level. The mode is per session and not
 persisted; set the startup mode in the config (below).
@@ -51,6 +51,19 @@ persisted; set the startup mode in the config (below).
 The mode is announced with `ctx.ui.setStatus("auto-mode", ...)` and a
 `ctx.ui.notify` on every change. Pi's default footer and
 `provider-statusline` both show the status (e.g. `⏵⏵ auto mode`).
+
+### Yolo mode
+
+`/yolo` turns prompts off, and again returns to the mode you were in; `/yolo on` and `/yolo off`
+say which. `pi --yolo` starts in it (`pi --yolo -p "..."`: put another option after the flag, because Pi
+takes a plain word there as the flag's value). `"mode": "yolo"` in your user config makes it the
+default. The status shows `⚠ YOLO: no prompts` for as long as it is on.
+
+- `/yolo` lasts for this session only. The flag belongs to the process, so it applies again after `/new` and `/reload`.
+- Calls that would have asked are logged as `allowed (yolo)`, so `/auto log` shows what you skipped.
+  The rules do not query the repository for this, so a git command that `auto` would have let through can be listed too.
+- Only you can turn it on: a project config cannot, no tool can run a slash command, and a model that
+  starts `pi --yolo` (or `pi "/yolo"`) from bash has to ask every time.
 
 ### Confirmation prompt
 
@@ -89,8 +102,8 @@ there to answer a dialog. Risky calls are then blocked instead of asking, and th
 told what was refused and why, to carry on with what it can do safely, and to report to
 its supervisor that the step needs approval. Safe calls, hard denials and your config work
 as usual. Unattended mode only tightens: a worker also does not get write access to the
-repository's other worktrees. It starts in `off` mode only if your own user-level config
-says so.
+repository's other worktrees. It runs in `yolo` mode only if it was started with `--yolo` or your own
+user-level config says so: that was a person's choice, and the status shows both.
 
 ### Rules (auto mode)
 
@@ -122,6 +135,7 @@ may have is checked. Values from `$(...)`, `read`, `$1`, the environment, or a c
 | Processes / system | `killall`, `pkill`, `kill -9` and broad kills (plain `kill PID` is allowed), `shutdown`/`reboot`, `launchctl`/`systemctl` start/stop, `crontab` edits |
 | Global installs | `npm/pnpm/yarn/bun -g`, `pip install/uninstall` with no active virtualenv, `brew install/uninstall/upgrade`, `apt/dnf/pacman...`, `cargo install`, `gem install`, `go install` |
 | Network writes / remote | `curl -X POST/PUT/PATCH/DELETE`, `-d`, `-F`, `-T` (non-localhost), `ssh`, `scp`, `sftp`, `nc`, `rsync` to a remote host |
+| Child agents | `pi --yolo`, `pi "/yolo"` (starts an agent that never asks) |
 | Secrets | any command whose arguments or redirects touch `.env*` (not `.env.example`), `*.pem`, `*.key`, `*.p12`, `id_rsa*`/`id_ed25519*` (not `.pub`), `.ssh/`, `.aws/`, `.gnupg/`, `.azure/`, `.kube/config`, `.docker/config.json`, `.npmrc`, `.pypirc`, `.netrc`, `credentials*.*`, `secrets*.*` |
 | Cloud secrets | commands that print or save a secret's value (`secret-fetch`): `az keyvault secret show/download/backup`, `az keyvault key/certificate download`, `az ... list-keys`, `keys list`, `connection-string show/list`, `show-connection-string`; `aws secretsmanager get-secret-value`, `aws ssm get-parameter(s) --with-decryption`; `gcloud secrets versions access`; `kubectl get secret` with `-o yaml/json/jsonpath/...`; `vault kv get`, `vault read`; `op read`. Listing names (`az keyvault secret list`, `kubectl get secrets`) and `--help` run silently. |
 | Writes outside the project | redirections (`>`, `>>`, `&>`, `tee`) and `cp`/`mv`/`ln`/`install`/`rsync`/`touch`/`mkdir`/`sed -i`/`dd of=`/`curl -o` targets outside the project (after resolving `~`, `..`, and symlinks) or built from unresolved variables |
@@ -157,13 +171,13 @@ no guard. A literal `cd dir` and a branch created in the same `&&` chain
 Every gate decision (allow, ask, deny) is appended to
 `<os tmpdir>/pi-auto-mode/<session id>/decisions.jsonl` (dir `0700`, file `0600`) as
 `{ts, tool, target, rule, reason, verdict, outcome}`. `outcome` is `allowed once`,
-`allowed for session`, `allowed (session rule)`, `denied`, `blocked (no UI)`, `blocked (unattended)`, or
+`allowed for session`, `allowed (session rule)`, `allowed (yolo)`, `denied`, `blocked (no UI)`, `blocked (unattended)`, or
 `null` for allow/deny. The target is whitespace-collapsed, secrets masked
 (`Bearer` tokens, `token=`/`password=`/`api_key=` values, `--token x`, `user:pass@`)
 and cut to 200 characters. The masking is best effort. The log lives in the OS temp
 dir, so it is cleared on reboot.
 
-#### Hard denials (every mode, including `off`)
+#### Hard denials (every mode, including `yolo`)
 
 `rm -rf` (recursive) of `/`, `~`, `$HOME`, `/*`, `~/*`, `/usr`, `/etc`, `/Users`...,
 `rm --no-preserve-root`, recursive `chmod`/`chown` of those, `mv` of those, `mkfs*`, `dd of=/dev/disk*`/`sd*`,
@@ -192,10 +206,10 @@ Optional JSON, merged in this order: `~/.pi/agent/auto-mode.json` (user), `<cwd>
 }
 ```
 
-- `mode`: startup mode (`auto`, `ask`, `off`).
+- `mode`: startup mode (`auto`, `ask`, `yolo`; `off` is the same as `yolo`).
 - `allow`: JS regexes, each tested against a single command segment (so `^git push` cannot smuggle `&& rm -rf x`), or against `write /abs/path` / `edit /abs/path` for file tools. A match skips the built-in rules for that segment. It never overrides hard denials or parse uncertainty.
 - `ask`: regexes that force a confirmation.
-- `deny`: regexes that always block (also in `off` mode).
+- `deny`: regexes that always block (also in `yolo` mode).
 - `protectedPaths`: globs (`*`, `**`, `?`). A leading `/` or `~/` anchors the glob; anything else matches at any depth. Matching paths ask for writes, edits, redirects and reads.
 - `protectedBranches`: branch names (exact) where `git commit` / `git push` ask. Default `["main", "master"]`. The user config replaces the default (`[]` turns the guard off); the project config can only add names.
 
@@ -206,14 +220,14 @@ Invalid JSON or regexes are skipped and reported as warnings at session start.
 A cloned repository can ship `.pi/auto-mode.json`, so it is untrusted. From the
 project file only `ask`, `deny`, `protectedPaths` and `protectedBranches` (add-only) are used. `allow` is
 ignored, and `mode` is honoured only when it is stricter than the user's
-(`auto` -> `ask`); `"mode": "off"` from a project is ignored. Only the
-user-level file, or the `/auto` command, can loosen anything. Warnings tell you
+(`auto` -> `ask`); `"mode": "yolo"` or `"off"` from a project is ignored. Only the
+user-level file, `--yolo`, or the `/auto` and `/yolo` commands can loosen anything. Warnings tell you
 when project settings were ignored. Edits to `.pi/auto-mode.json` by the agent
 are themselves a confirmation-required write.
 
 ## How it works
 
-- `index.ts` - wires Pi: `tool_call` gate, `/auto` command, Ctrl+Alt+A shortcut, status.
+- `index.ts` - wires Pi: `tool_call` gate, `/auto` and `/yolo` commands, `--yolo` flag, Ctrl+Alt+A shortcut, status.
 - `gate.js` - mode state, session allow-list, confirmation prompt.
 - `classify.js` - tool call -> `allow | ask | deny` decision.
 - `decision-log.js` - JSONL decision log, secret masking, text for `/auto log` and `/auto test`.

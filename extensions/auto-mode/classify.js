@@ -53,6 +53,11 @@ function allSegmentsAllowed(command, config) {
 }
 
 function classifyToolCall(toolName, input, opts = {}) {
+  // Yolo: the auto rules, except that whatever would ask is allowed. The findings are kept for the decision log.
+  if (opts.mode === 'off') {
+    const d = classifyToolCall(toolName, input, Object.assign({}, opts, { mode: 'auto' }));
+    return d.action === 'ask' ? Object.assign(d, { action: 'allow' }) : d;
+  }
   const home = opts.home || os.homedir();
   const cwd = opts.cwd || process.cwd();
   const mode = opts.mode || 'auto';
@@ -68,7 +73,6 @@ function classifyToolCall(toolName, input, opts = {}) {
     const denies = r.denies.map((d) => d.reason);
     if (toolName === 'powershell' && PS_CATASTROPHIC.test(command)) denies.push('disk formatting command');
     if (denies.length) return deny(denies);
-    if (mode === 'off') return allow();
     let findings = r.findings;
     if (toolName === 'powershell') {
       for (const [re, label] of PS_RISK) if (re.test(command)) findings = findings.concat(mk('powershell-risk', label, label));
@@ -89,7 +93,6 @@ function classifyToolCall(toolName, input, opts = {}) {
     const text = `${toolName} ${abs}`;
     const d = configMatches(config.deny, text);
     if (d) return deny([`matches deny rule /${d.source}/`]);
-    if (mode === 'off') return allow();
     const findings = [];
     const f = checkWritePath(String(p), Object.assign({ cwdReal: P.realish(path.resolve(cwd)), tmpRoots: ctx.tmpRoots || P.tmpRoots() }, ctx), toolName === 'edit' ? 'editing' : 'writing');
     if (f) findings.push(f);
@@ -114,16 +117,13 @@ function classifyToolCall(toolName, input, opts = {}) {
       const abs = P.resolvePath(c, cwd, home);
       const d = configMatches(config.deny, `${toolName} ${abs}`);
       if (d) return deny([`matches deny rule /${d.source}/`]);
-      if (mode === 'off') continue;
       const f = checkReadPath(c, Object.assign({ cwd, home }, ctx), toolName === 'read' ? 'reading' : `${toolName} on`, true);
       if (f) findings.push(f);
       const a = configMatches(config.ask, `${toolName} ${abs}`);
       if (a) findings.push(mk('config-ask', `matches ask rule /${a.source}/`, a.source));
     }
-    if (mode !== 'off') {
-      const hint = toolName === 'grep' ? inp.glob : toolName === 'find' ? inp.pattern : null;
-      if (hint && SENSITIVE_NAME_HINT.test(String(hint))) findings.push(mk('sensitive-read', `${toolName} targeting secret files (${hint})`, `${toolName}:${hint}`));
-    }
+    const hint = toolName === 'grep' ? inp.glob : toolName === 'find' ? inp.pattern : null;
+    if (hint && SENSITIVE_NAME_HINT.test(String(hint))) findings.push(mk('sensitive-read', `${toolName} targeting secret files (${hint})`, `${toolName}:${hint}`));
     return findings.length ? ask(findings) : allow();
   }
 
@@ -131,7 +131,6 @@ function classifyToolCall(toolName, input, opts = {}) {
   const text = `${toolName} ${safeJson(inp)}`;
   const d = configMatches(config.deny, text);
   if (d) return deny([`matches deny rule /${d.source}/`]);
-  if (mode === 'off') return allow();
   const a = configMatches(config.ask, text);
   if (a) return ask([mk('config-ask', `matches ask rule /${a.source}/`, a.source)]);
   if (mode === 'ask' && !configMatches(config.allow, text)) return ask([mk('ask-mode', `ask mode: tool "${toolName}"`, `tool:${toolName}`)]);

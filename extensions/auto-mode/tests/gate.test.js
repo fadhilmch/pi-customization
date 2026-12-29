@@ -5,6 +5,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
+const { mergeConfigs } = require('../config.js');
+const { readDecisions } = require('../decision-log.js');
 const { createState, gate, showLog, runTest, nextMode, parseModeArg, statusText, setMode, preview } = require('../gate.js');
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-gate-')));
@@ -120,6 +122,39 @@ test('gate: ask mode confirms plain commands; off mode never prompts', async () 
   assert.equal(offCtx.calls.length, 0);
 });
 
+test('gate: yolo logs what would have asked, without running git for it', async () => {
+  const s = Object.assign(state(), { mode: 'off', modeFromUser: true, logRoot: path.join(root, 'yolo-logs') });
+  const bin = path.join(root, 'fakebin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\necho "$@" >> ${path.join(root, 'git-calls')}\n`, { mode: 0o755 });
+  const PATH = process.env.PATH;
+  process.env.PATH = bin;
+  try {
+    for (const c of ['ls', 'git push origin feat', 'git checkout -- a.txt']) assert.equal(await gate(bashEvent(c), fakeCtx('Deny'), s), undefined);
+  } finally { process.env.PATH = PATH; }
+  const log = readDecisions(s, fakeCtx(), 10).map((e) => [e.verdict, e.rule, e.outcome]);
+  assert.deepEqual(log, [['allow', null, null], ['allow', 'git-push', 'allowed (yolo)'], ['allow', 'git-discard', 'allowed (yolo)']]);
+  const calls = fs.existsSync(path.join(root, 'git-calls')) ? fs.readFileSync(path.join(root, 'git-calls'), 'utf8') : '';
+  assert.doesNotMatch(calls, /remote|status|rev-parse/, 'at most the cheap branch lookup');
+});
+
+test('yolo is accepted as a name for off, but never from a project, and the model cannot start it', async () => {
+  assert.deepEqual(parseModeArg('yolo'), { mode: 'off' });
+  assert.deepEqual(parseModeArg('off'), { mode: 'off' });
+  assert.equal(mergeConfigs({ mode: 'yolo' }, {}).mode, 'off');
+  assert.equal(mergeConfigs({ mode: 'yolo' }, { mode: 'ask' }).mode, 'ask');
+  const w = [];
+  assert.equal(mergeConfigs({}, { mode: 'yolo' }, w).mode, 'auto');
+  assert.match(w[0], /"yolo" ignored/);
+  assert.equal(statusText('off', true), '⚠ YOLO: no prompts (unattended)');
+  for (const c of ['pi -p --yolo "x"', 'cd a && pi --yolo=1 -p x', 'pi -p "/yolo" "x"', 'pi -p "/auto off" "x"']) {
+    const ctx = fakeCtx('Deny');
+    assert.equal((await gate(bashEvent(c), ctx, state())).block, true, c);
+    assert.deepEqual(ctx.calls[0].options, ['Allow once', 'Deny'], c);
+  }
+  assert.equal(await gate(bashEvent('pi -p "what does --yolo do"'), fakeCtx('Deny'), state()), undefined);
+});
+
 test('gate: project config cannot disable the guard; user config mode is used', async () => {
   fs.mkdirSync(path.join(cwd, '.pi'), { recursive: true });
   fs.writeFileSync(path.join(cwd, '.pi', 'auto-mode.json'), JSON.stringify({ mode: 'off', allow: ['.*'] }));
@@ -163,7 +198,15 @@ test('index.ts loads under node --experimental-strip-types and wires Pi correctl
   const r = JSON.parse(res.stdout.trim().split('\n').pop());
 
   assert.deepEqual(r.registered.events.sort(), ['session_start', 'tool_call']);
-  assert.deepEqual(r.registered.commands, ['auto']);
+  assert.deepEqual(r.registered.commands, ['auto', 'yolo']);
+  assert.match(r.yoloOn[0], /YOLO: no prompts/);
+  assert.match(r.yoloOn[1], /Still blocked: .*deny rules/);
+  assert.equal(r.yoloOn[2], 'warning');
+  assert.match(r.yoloToggledOff, /ask mode/, 'back to the mode before');
+  assert.match(r.yoloOffAgain, /ask mode/, '/yolo off never turns it on');
+  assert.deepEqual([r.yoloBogus[0], r.yoloBogus[1]], [r.yoloOffAgain, 'error']);
+  assert.equal(r.flagNoUi, null);
+  assert.equal(r.flagCatastrophic.block, true);
   assert.deepEqual(r.registered.shortcuts, ['ctrl+alt+a']);
   assert.deepEqual(r.afterStart.statuses[0][0], 'auto-mode');
 

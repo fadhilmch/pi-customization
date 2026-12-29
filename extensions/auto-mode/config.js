@@ -4,6 +4,8 @@ const os = require('node:os');
 const path = require('node:path');
 
 const MODES = ['auto', 'ask', 'off'];
+// The user-facing name of `off` is yolo; both are accepted.
+const modeName = (m) => (m === 'yolo' ? 'off' : m);
 // Higher = stricter.
 const STRICTNESS = { off: 0, auto: 1, ask: 2 };
 
@@ -58,8 +60,8 @@ function strings(list, key, file, warnings) {
 function mergeConfigs(user, project, warnings = []) {
   const cfg = emptyConfig();
   cfg.warnings = warnings;
-  const u = user || {};
-  const p = project || {};
+  const u = Object.assign({}, user, { mode: modeName((user || {}).mode) });
+  const p = Object.assign({}, project, { mode: modeName((project || {}).mode) });
 
   if (u.mode !== undefined) {
     if (MODES.includes(u.mode)) cfg.mode = u.mode;
@@ -68,7 +70,7 @@ function mergeConfigs(user, project, warnings = []) {
   if (p.mode !== undefined) {
     if (!MODES.includes(p.mode)) warnings.push(`project config: unknown mode "${p.mode}"`);
     else if (STRICTNESS[p.mode] > STRICTNESS[cfg.mode]) cfg.mode = p.mode;
-    else if (p.mode !== cfg.mode) warnings.push(`project config: mode "${p.mode}" ignored (project config may only be stricter)`);
+    else if (p.mode !== cfg.mode) warnings.push(`project config: mode "${project.mode}" ignored (project config may only be stricter)`);
   }
   if (p.allow !== undefined && (!Array.isArray(p.allow) || p.allow.length)) {
     warnings.push('project config: "allow" ignored (only the user-level config may allow)');
@@ -94,4 +96,4 @@ function loadConfig({ cwd, home = os.homedir() } = {}) {
   return mergeConfigs(user, project, warnings);
 }
 
-module.exports = { MODES, emptyConfig, mergeConfigs, loadConfig };
+module.exports = { MODES, modeName, emptyConfig, mergeConfigs, loadConfig };
