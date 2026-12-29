@@ -358,3 +358,10 @@ test('unattended: only the user-level config can start in off mode, and it never
   assert.equal(u.mode, 'off');
   assert.equal((await ask(u, dir('un-plain'), 'rm -rf /')).result.block, true);
 });
+
+test('a git checkout deeper inside a temp folder still asks', () => {
+  dir('scratch', 'nest', 'a', 'repo', '.git');
+  dir('scratch', 'plain', 'a', 'b');
+  assert.equal(bash(`rm -rf ${path.join(scratch, 'nest')}`).action, 'ask');
+  assert.equal(bash(`rm -rf ${path.join(scratch, 'plain')}`).action, 'allow');
+});

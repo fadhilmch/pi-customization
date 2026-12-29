@@ -237,9 +237,21 @@ function isTempPath(abs, ctx) {
 function holdsCheckout(abs, ctx) {
   const has = (d) => fs.existsSync(path.join(d, '.git'));
   for (let d = abs; !ctx.tmpRoots.includes(d) && path.dirname(d) !== d; d = path.dirname(d)) if (has(d)) return true;
-  let kids = [];
-  try { kids = fs.readdirSync(abs); } catch { /* missing, or a file */ }
-  return kids.some((k) => has(path.join(abs, k)));
+  // Look a few levels down. A folder too big to check counts as holding one, so it asks.
+  let level = [abs];
+  let seen = 0;
+  for (let depth = 0; depth < 4 && level.length; depth++) {
+    const next = [];
+    for (const d of level) {
+      if (++seen > 1000) return true;
+      let kids = [];
+      try { kids = fs.readdirSync(d, { withFileTypes: true }); } catch { /* missing, or a file */ }
+      if (kids.some((k) => k.name === '.git')) return true;
+      for (const k of kids) if (k.isDirectory() && k.name !== 'node_modules') next.push(path.join(d, k.name));
+    }
+    level = next;
+  }
+  return false;
 }
 
 // May `rm -r` (or, with glob, `rm -f dir/*.x`) of this target run silently? Only for one
