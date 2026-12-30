@@ -89,9 +89,9 @@ test('parameters are one object schema with an action enum, and actions are vali
   const schema = registered.bash_bg.parameters;
   assert.ok(schema.properties, 'root schema is an object with properties');
   assert.equal(schema.anyOf, undefined);
-  assert.deepEqual(schema.properties.action.enum, ['start', 'output', 'stop', 'list']);
+  assert.deepEqual(schema.properties.action.enum, ['start', 'output', 'wait', 'stop', 'list']);
   const run = (params) => registered.bash_bg.execute('id', params, undefined, undefined, { cwd: dir });
-  for (const [params, message] of [[{ action: 'start' }, /start requires command/], [{ action: 'output' }, /output requires id/], [{ action: 'stop' }, /stop requires id/], [{ action: 'nope' }, /action must be one of/]]) {
+  for (const [params, message] of [[{ action: 'start' }, /start requires command/], [{ action: 'output' }, /output requires id/], [{ action: 'stop' }, /stop requires id/], [{ action: 'wait' }, /wait requires id/], [{ action: 'nope' }, /action must be one of/]]) {
     const result = await run(params);
     assert.equal(result.isError, true);
     assert.match(result.content[0].text, message);

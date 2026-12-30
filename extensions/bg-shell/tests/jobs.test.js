@@ -183,12 +183,32 @@ test('aborting during an in-progress wait returns promptly and leaves the job ru
   assert.equal(result.state, 'running');
 });
 
-test('waitSeconds is clamped to 120 seconds', async (t) => {
+test('waitSeconds is clamped to 120 seconds for start', async (t) => {
   let fake = 0;
   const f = await fixture({ now: () => (fake += 1000), pollMs: 1 }); t.after(f.close);
   const result = await f.jobs.start({ command: 'sleep 30', waitFor: 'never', waitSeconds: 100000 });
   assert.equal(result.waitTimedOut, true);
   assert.ok(fake >= 120000 && fake < 130000, `fake clock ended at ${fake}`);
+});
+
+test('wait returns only new output, on a match, on exit, on timeout or on abort', async (t) => {
+  const f = await fixture(); t.after(f.close);
+  const go = (name) => fs.writeFile(path.join(f.root, name), '');
+  const { id } = await f.jobs.start({ command: "until [ -f a ]; do sleep 0.02; done; echo ready; until [ -f b ]; do sleep 0.02; done; echo end; exit 4", cwd: f.root });
+  const short = await f.jobs.wait(id, { waitSeconds: 0.05 });
+  assert.deepEqual([short.state, short.waitTimedOut, short.text], ['running', true, '']);
+  await go('a');
+  const matched = await f.jobs.wait(id, { waitFor: 'ready', waitSeconds: 30 });
+  assert.deepEqual([matched.state, matched.waitTimedOut, matched.text], ['running', false, 'ready\n']);
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), 50);
+  assert.equal((await f.jobs.wait(id, { signal: controller.signal })).waitAborted, true);
+  await go('b');
+  const ended = await f.jobs.wait(id, { waitFor: 'never', waitSeconds: 30 });
+  assert.match(ended.state, /^exited 4/);
+  assert.deepEqual([ended.waitTimedOut, ended.text], [false, 'end\n']);
+  assert.deepEqual(f.jobs.takeExitedNotices(), [], 'the model has seen the exit');
+  await assert.rejects(f.jobs.wait('bg9'), /Unknown background job/);
 });
 
 test('stop escalates to SIGKILL when the leader ignores TERM', async (t) => {

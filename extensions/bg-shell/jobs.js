@@ -98,34 +98,45 @@ function createJobs({ root, spawnProcess = spawn, fsApi = fs, now = Date.now, ma
       throw new Error(`failed to start: ${job.failed || 'process did not start'}`);
     }
     if (!matcher) return info(job);
+    return watch(job, { matcher, seconds: Math.max(0.01, Math.min(120, Number(waitSeconds) || 30)), signal });
+  }
+
+  // Blocks until the job is done, new output matches, the time is up or the signal aborts; returns the new output.
+  async function wait(id, { waitFor, waitSeconds, signal } = {}) {
+    const job = jobs.get(id);
+    if (!job) throw new Error(`Unknown background job: ${id}`);
+    const matcher = waitFor ? createMatcher(waitFor, 'waitFor') : undefined;
+    return watch(job, { matcher, seconds: Math.max(0.01, Math.min(600, Number(waitSeconds) || 120)), signal });
+  }
+
+  async function watch(job, { matcher, seconds, signal }) {
     let accumulated = '';
     let matched = false;
     let waitTruncated = false;
-    let waitError;
-    if (signal?.aborted) return { ...info(job), text: '', waitTimedOut: false, waitAborted: true };
-    const deadline = now() + Math.max(0.01, Math.min(120, Number(waitSeconds) || 30)) * 1000;
-    let timedOut = false;
-    let aborted = false;
+    let aborted = Boolean(signal?.aborted);
+    const deadline = now() + seconds * 1000;
     const abort = () => { aborted = true; };
     signal?.addEventListener?.('abort', abort, { once: true });
     // A match may span reads, so test the accumulated tail rather than each new chunk.
     const check = async () => {
-      accumulated += await log.read();
+      await job.outputChain;
+      accumulated += await job.log.read();
       if (accumulated.length > WAIT_TAIL) { accumulated = accumulated.slice(-WAIT_TAIL); waitTruncated = true; }
-      if (matcher.test(accumulated)) matched = true;
+      if (matcher && !matched) matched = matcher.test(accumulated);
     };
     try {
-      while (now() < deadline && job.exitCode === null && !job.signal && !job.failed) {
-        if (aborted) break;
-        await outputChain;
-        await check();
+      while (!job.done && !aborted && now() < deadline) {
+        if (matcher) await check();
         if (matched) break;
         await new Promise((resolve) => setTimeout(resolve, pollMs));
       }
-      await outputChain;
-      if (!matched) await check();
-      if (!matched && !job.closed && !aborted && now() >= deadline) timedOut = true;
-      return { ...info(job), text: accumulated, waitTimedOut: timedOut, waitAborted: aborted, waitTruncated };
+      if (state(job) !== 'running') await job.finished;
+      // Taken before the last read, as in output().
+      const { done } = job;
+      const seen = info(job);
+      await check();
+      if (done) job.exitedSinceLook = false;
+      return { ...seen, text: accumulated, waitTimedOut: !matched && !done && !aborted, waitAborted: aborted, waitTruncated };
     } catch (error) {
       if (!/regex/.test(String(error?.message))) throw error;
       return { ...info(job), text: accumulated, waitTimedOut: false, waitAborted: false, waitTruncated, waitError: error.message };
@@ -210,7 +221,7 @@ function createJobs({ root, spawnProcess = spawn, fsApi = fs, now = Date.now, ma
     }
     return notices;
   }
-  return { start, output, stop, list, stopAll, cleanup, takeExitedNotices, get tempDir() { return dirPromise; } };
+  return { start, wait, output, stop, list, stopAll, cleanup, takeExitedNotices, get tempDir() { return dirPromise; } };
 }
 
 module.exports = { createJobs };
