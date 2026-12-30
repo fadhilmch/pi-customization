@@ -391,3 +391,21 @@ test('a session approval for one secret covers only that command, and an unknown
   assert.equal((await ask(s, cwd, `export AZURE_CONFIG_DIR=/x; ${show('a')}`)).asked, true, 'other account');
   for (const c of [show('"$NAME"'), 'cat names | xargs -n1 az keyvault secret show --name']) assert.ok(bash(c).findings.some((f) => f.id === 'secret-fetch' && f.once), c);
 });
+
+test('unattended: a firstmate worker can report to its supervisor, and write nothing else there', async () => {
+  const fm = dir('fm-home');
+  dir('fm-home', 'data', 'fix-a1');
+  dir('fm-home', 'state', 'fix-a1.inbox', 'handled');
+  const env = { FM_TASK_ID: 'fix-a1', FM_HOME: fm };
+  const blocked = async (command, e = env) => Boolean((await ask(newState({ env: e }), cwd, command)).result?.block);
+  const report = `echo x > ${fm}/data/fix-a1/report.md`;
+  const status = `echo "done [at=1]: ok" >> '${fm}/state/fix-a1.status' && { [ ! -e '${fm}/config/ledger' ] || '/opt/fm/ledger.sh' appended '${fm}/state/fix-a1.status' >/dev/null 2>&1 || true; }`;
+  for (const c of [report, status, `mv '${fm}/state/fix-a1.inbox'/001.msg '${fm}/state/fix-a1.inbox'/handled/`]) assert.equal(await blocked(c), false, c);
+  for (const p of ['data/other-b2/report.md', 'data/captain.md', 'data/fix-a1/../captain.md', 'state/other-b2.status', 'state/fix-a1.meta', 'state/fix-a1.pi-ext.ts', 'config/backend']) {
+    assert.equal(await blocked(`echo x > ${fm}/${p}`), true, p);
+  }
+  fs.symlinkSync(other, path.join(fm, 'data', 'fix-a1', 'link'));
+  assert.equal(await blocked(`echo x > ${fm}/data/fix-a1/link/x`), true, 'a link out of the folder');
+  for (const e of [{ FM_TASK_ID: '..', FM_HOME: fm }, { FM_TASK_ID: 'fix-a1' }, { FM_TASK_ID: 'fix-a1', FM_HOME: 'fm-home' }]) assert.equal(await blocked(report, e), true);
+  assert.equal(bash(report, { env }).action, 'ask', 'only for unattended workers');
+});

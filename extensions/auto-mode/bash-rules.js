@@ -214,7 +214,7 @@ function checkWritePath(p, ctx, how) {
   const g = protectedGlob(abs, ctx);
   if (g) return mk('protected-path', `${how} protected path ${display(abs)} (matches ${g})`, abs);
   if (P.isScratch(abs, ctx.tmpRoots)) return null;
-  if (!P.isInside(abs, ctx.cwdReal) && !inOwnWorktree(p, abs, ctx)) return mk('write-outside-cwd', `${how} outside the project: ${display(abs)}`, path.dirname(abs));
+  if (!P.isInside(abs, ctx.cwdReal) && !inOwnWorktree(p, abs, ctx) && !isTaskReport(abs, ctx)) return mk('write-outside-cwd', `${how} outside the project: ${display(abs)}`, path.dirname(abs));
   return null;
 }
 
@@ -224,6 +224,14 @@ function inOwnWorktree(p, abs, ctx) {
   const own = ctx.shared || {};
   own.worktrees = own.worktrees || repo.siblingWorktrees(ctx.cwdReal);
   return own.worktrees.some((r) => P.isInside(abs, r));
+}
+
+// Where a firstmate worker reports: its own task folder, status file and inbox. Without these its supervisor never hears from it.
+function isTaskReport(abs, ctx) {
+  const { FM_HOME: home, FM_TASK_ID: id } = ctx.env || {};
+  if (!ctx.unattended || !home || !path.isAbsolute(home) || !/^[A-Za-z0-9][\w.-]*$/.test(id || '')) return false;
+  const at = (...p) => path.join(P.realish(home), ...p);
+  return abs === at('state', `${id}.status`) || P.isInside(abs, at('data', id)) || P.isInside(abs, at('state', `${id}.inbox`));
 }
 
 // Strictly below a temp root, and not (part of) the project or a git checkout.

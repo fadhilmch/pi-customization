@@ -101,8 +101,10 @@ With `PI_UNATTENDED=1`, or a non-empty `FM_TASK_ID` (set by an orchestrator), no
 there to answer a dialog. Risky calls are then blocked instead of asking, and the model is
 told what was refused and why, to carry on with what it can do safely, and to report to
 its supervisor that the step needs approval. Safe calls, hard denials and your config work
-as usual. Unattended mode only tightens: a worker also does not get write access to the
-repository's other worktrees. It runs in `yolo` mode only if it was started with `--yolo` or your own
+as usual. A worker also does not get write access to the repository's other worktrees.
+The one thing it may do that an attended session asks about: with `FM_HOME` and `FM_TASK_ID`
+set (firstmate), it can write its own `data/<id>/`, `state/<id>.status` and
+`state/<id>.inbox/` under `FM_HOME`, because that is how it reports. It runs in `yolo` mode only if it was started with `--yolo` or your own
 user-level config says so: that was a person's choice, and the status shows both.
 
 ### Rules (auto mode)
