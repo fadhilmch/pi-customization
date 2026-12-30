@@ -357,6 +357,23 @@ test('background: start returns an id, wait collects, the finish event is emitte
   assert.match(shared, /truncated/);
 });
 
+test('background: a finished run is announced once, unless it was collected or cancelled', async () => {
+  const reg = background.createRegistry();
+  const task = async () => ({ content: [{ type: 'text', text: 'r' }] });
+  const unread = reg.start({ label: 'unread', task });
+  const failed = reg.start({ label: 'failed', task: async () => { throw new Error('boom'); } });
+  const read = reg.start({ label: 'read', task });
+  const cancelled = reg.start({ label: 'cancelled', task });
+  reg.cancel([cancelled]);
+  await reg.wait(reg.list(), 5000);
+  background.formatWait([read], []);
+  const lines = reg.takeFinished();
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], new RegExp(`${unread.id} \\(unread\\) done`));
+  assert.match(lines[1], new RegExp(`${failed.id} \\(failed\\) failed`));
+  assert.deepEqual(reg.takeFinished(), []);
+});
+
 test('background: cancel and killAll abort the signal; a wait timeout leaves runs running; a throwing task fails', async () => {
   const events = [];
   const reg = background.createRegistry({ emit: (n, d) => events.push(d), now: Date.now });

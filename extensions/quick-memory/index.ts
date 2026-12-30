@@ -14,7 +14,11 @@ export default function (pi: ExtensionAPI) {
   // Notes appended in this session (newest last), for `/memory undo`.
   const added: { file: string; line: string }[] = [];
 
+  // A supervisor types into an unattended worker's terminal, which looks like a person typing: "# ..." is its message.
+  const unattended = process.env.PI_UNATTENDED === "1" || Boolean(process.env.FM_TASK_ID);
+
   pi.on("input", async (event: any, ctx: any) => {
+    if (unattended) return { action: "continue" };
     // Only a person typing in the terminal editor. Scripts (rpc/print/json) and extension messages pass through.
     if (event.source !== "interactive" || ctx.mode !== "tui" || !ctx.hasUI) return { action: "continue" };
     if (event.images?.length) return { action: "continue" };

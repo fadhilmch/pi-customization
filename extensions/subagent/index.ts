@@ -6,6 +6,7 @@ const { discoverAgents, describeAgent, applyOverrides } = require("./agents.js")
 const { loadConfig } = require("./config.js");
 const { executeSubagent, checkCall } = require("./dispatch.js");
 const { createRegistry, formatWait, FINISHED_EVENT } = require("./background.js");
+const { createWaker } = require("./wake.js");
 const { createLiveRuns, widgetLines } = require("./widget.js");
 const { callSummary, formatCallLine, formatResult } = require("./render.js");
 const { agentsPanel, MAX_WIDTH: PANEL_WIDTH } = require("./panel.js");
@@ -50,6 +51,8 @@ Project agents from .pi/agents load in trusted projects; /agents lists everythin
 const WIDGET_KEY = "subagent";
 
 export default function (pi: ExtensionAPI) {
+  // An unattended worker is itself a delegate: no nested helpers its supervisor cannot see.
+  if (process.env.PI_UNATTENDED === "1" || process.env.FM_TASK_ID) return;
   // Children start with -ne, so this normally never loads in one; the depth check covers configs that add it back.
   const { config: startConfig } = loadConfig();
   let deferredNotified = false;
@@ -72,13 +75,19 @@ export default function (pi: ExtensionAPI) {
   const live = createLiveRuns(refreshWidget);
   const registry = createRegistry({
     emit: (name: string, data: unknown) => pi.events?.emit(name, data),
-    onChange: (e: any) => (e.status === "running" ? live.set(e.id, e.runs) : live.delete(e.id)),
+    onChange: (e: any) => {
+      if (e.status === "running") return live.set(e.id, e.runs);
+      live.delete(e.id);
+      waker.arm();
+    },
   });
+  const waker = createWaker({ pi, customType: "subagent-finished", collect: () => registry.takeFinished().join("\n") });
 
   const discover = (ctx: any) => discoverAgents({ cwd: ctx?.cwd, trusted: Boolean(ctx?.isProjectTrusted?.()) });
 
   // Background children die with the session (quit, reload, /new, /resume, /fork).
   pi.on("session_shutdown", async () => {
+    waker.stop();
     registry.killAll();
     live.clear();
     try {
@@ -92,6 +101,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_start", async (_event, ctx) => {
     spawns.count = 0;
     uiCtx = ctx;
+    waker.start(ctx, loadConfig().config.wake);
     if (startConfig.exposure === "deferred") {
       const active: string[] = pi.getActiveTools();
       const registered = pi.getAllTools?.().some((tool: any) => tool.name === "tool_search");
@@ -150,7 +160,7 @@ export default function (pi: ExtensionAPI) {
         const label = callSummary(call).slice(0, 80);
         // Not tied to this tool call's signal: the run outlives the turn. subagent_wait cancels, session_shutdown kills.
         const entry = registry.start({ label, task: ({ signal: s, onUpdate: u }: any) => executeSubagent(call, { ...opts, signal: s, onUpdate: u }) });
-        const text = `Running in the background as ${entry.id} (${label}). Carry on with other work and call subagent_wait with ids ["${entry.id}"] when you need the report. It is stopped if this session ends.`;
+        const text = `Running in the background as ${entry.id} (${label}). Carry on with other work and call subagent_wait with ids ["${entry.id}"] when you need the report.${waker.active ? " You will be woken when it finishes, so do not poll or sleep." : ""} It is stopped if this session ends.`;
         return { content: [{ type: "text", text }], details: { mode: "background", id: entry.id, runs: [] } };
       }
 

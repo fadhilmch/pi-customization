@@ -74,6 +74,8 @@ Optional `~/.pi/agent/notify.json` (re-read on every event, no reload needed):
 
 `command` (argv array, never a shell string): run for every notification that is not focus-suppressed, detached with stdio ignored and a 10 s timeout, so it cannot block Pi. Environment: `PI_NOTIFY_TITLE`, `PI_NOTIFY_MESSAGE`, `PI_NOTIFY_EVENT` (`settled`, `error` or `prompt`), `PI_NOTIFY_QUIET` (`0` or `1`). Values are stripped of control characters. Pi runs the argv directly, with no shell; the example uses `sh -c` itself, so the quoted string is yours and the values reach it only as environment variables (not interpolated into the command text). Only `~/.pi/agent/notify.json` is read; a project cannot set it.
 
+No notification is sent, and `command` does not run, in an [unattended worker](../../README.md#unattended-workers) (`PI_UNATTENDED=1` or `FM_TASK_ID` set).
+
 ## How it works
 
 `notify.js` pure helpers (config, quiet hours, delivery, command hook; tested), `focus.js` the focus probe (tested with a fake `execFile`), `index.ts` wires Pi events. Tests: `node --test "extensions/notify/tests/*.test.js"`.

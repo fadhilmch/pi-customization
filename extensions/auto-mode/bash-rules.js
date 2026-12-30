@@ -1,16 +1,21 @@
 'use strict';
 // Deterministic bash risk rules. Pure: given a command string and a context
 // ({cwd, home, env, config, tmpRoots}) it returns {findings, denies}.
-//   findings: [{id, reason, severity: 'normal'|'high', signature}]  -> ask
+//   findings: [{id, reason, severity: 'normal'|'high', signature, part, once?}]  -> ask
+//             part: the piece of the command that triggered it; once: may not be allowed for the session
 //   denies:   [{id, reason}]                                         -> hard block
+const fs = require('node:fs');
 const path = require('node:path');
 const { parseShell, SUB, PSUB } = require('./shell.js');
 const P = require('./paths.js');
+const { walk } = require('./scope.js');
+const repo = require('./repo.js');
 
 const MAX_DEPTH = 3;
 
 function mk(id, reason, key, severity) {
-  return { id, reason, severity: severity || 'normal', signature: key ? `${id}:${key}` : id };
+  const shown = P.unlit(reason).split(SUB).join('$(…)').split(PSUB).join('<(…)');
+  return { id, reason: shown, severity: severity || 'normal', signature: P.unlit(key ? `${id}:${key}` : id) };
 }
 
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'ash', 'csh', 'tcsh']);
@@ -81,6 +86,42 @@ function sqlRisk(text) {
   if (/\b(flushall|flushdb)\b/i.test(t)) return 'Redis flush';
   if (/\b(dropdatabase|\.drop\s*\(|deletemany\s*\(\s*\{\s*\}\s*\))/i.test(t)) return 'Mongo drop/deleteMany({})';
   return null;
+}
+
+// ---- arguments that are code, not files ------------------------------------------
+// Positions of sed's script argument(s), and the files it works on.
+function sedArgs(args) {
+  const scripts = new Set();
+  const pos = [];
+  let given = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--') { for (i++; i < args.length; i++) pos.push(i); break; }
+    if (/^-[A-Za-z]*e$/.test(a) || a === '--expression') { given = true; scripts.add(++i); } else if (/^-[A-Za-z]*f$/.test(a) || a === '--file') { given = true; i++; } else if (/^--(e|fi)[a-z]*=/.test(a) || /^-[A-Za-z]*[ef]./.test(a)) given = true;
+    else if (/^-[A-Za-z]*i$/.test(a) && args[i + 1] === '') i++; // BSD: sed -i '' script file
+    else if (!a.startsWith('-') || a === '-') pos.push(i);
+  }
+  if (!given && pos.length) scripts.add(pos.shift());
+  return { scripts, files: pos.map((i) => args[i]) };
+}
+
+// Positions of arguments that are a pattern or program (`grep PATTERN file`, `jq FILTER file`,
+// `az --query EXPR`), so a word in them is not mistaken for a secret file. When the pattern comes
+// from an option, every positional is a file and nothing is skipped.
+const PATTERN_FIRST = new Set(['grep', 'egrep', 'fgrep', 'zgrep', 'rg', 'awk', 'gawk', 'mawk', 'jq', 'yq']);
+function codeArgs(cmd, args) {
+  if (cmd === 'sed' || cmd === 'gsed') return sedArgs(args).scripts;
+  const skip = new Set();
+  const g = cmd === 'git' ? args.indexOf('grep') : -1;
+  if (PATTERN_FIRST.has(cmd) || (g >= 0 && gitParts(args).sub === 'grep')) {
+    const own = args.slice(g + 1);
+    const fromOption = own.some((a) => /^-[A-Za-z]*[ef]/.test(a) || /^--(reg|fi|from-file|exec)/.test(a));
+    const first = own.findIndex((a) => !a.startsWith('-'));
+    if (!fromOption && first >= 0) skip.add(g + 1 + first);
+  }
+  const expr = cmd === 'gh' ? ['--jq', '-q'] : cmd === 'az' || cmd === 'aws' ? ['--query'] : [];
+  args.forEach((a, i) => { if (expr.includes(a)) skip.add(i + 1); });
+  return skip;
 }
 
 // ---- wrapper unwrapping ------------------------------------------------------
@@ -173,8 +214,67 @@ function checkWritePath(p, ctx, how) {
   const g = protectedGlob(abs, ctx);
   if (g) return mk('protected-path', `${how} protected path ${display(abs)} (matches ${g})`, abs);
   if (P.isScratch(abs, ctx.tmpRoots)) return null;
-  if (!P.isInside(abs, ctx.cwdReal)) return mk('write-outside-cwd', `${how} outside the project: ${display(abs)}`, path.dirname(abs));
+  if (!P.isInside(abs, ctx.cwdReal) && !inOwnWorktree(p, abs, ctx) && !isTaskReport(abs, ctx)) return mk('write-outside-cwd', `${how} outside the project: ${display(abs)}`, path.dirname(abs));
   return null;
+}
+
+// The project's other git worktrees count as the project (not for an unattended worker, which keeps to its own).
+function inOwnWorktree(p, abs, ctx) {
+  if (ctx.unattended || (ctx.cwdKnown === false && !path.isAbsolute(P.expandHome(p, ctx.home)))) return false;
+  const own = ctx.shared || {};
+  own.worktrees = own.worktrees || repo.siblingWorktrees(ctx.cwdReal);
+  return own.worktrees.some((r) => P.isInside(abs, r));
+}
+
+// Where a firstmate worker reports: its own task folder, status file and inbox. Without these its supervisor never hears from it.
+function isTaskReport(abs, ctx) {
+  const { FM_HOME: home, FM_TASK_ID: id } = ctx.env || {};
+  if (!ctx.unattended || !home || !path.isAbsolute(home) || !/^[A-Za-z0-9][\w.-]*$/.test(id || '')) return false;
+  const at = (...p) => path.join(P.realish(home), ...p);
+  return abs === at('state', `${id}.status`) || P.isInside(abs, at('data', id)) || P.isInside(abs, at('state', `${id}.inbox`));
+}
+
+// Strictly below a temp root, and not (part of) the project or a git checkout.
+function isTempPath(abs, ctx) {
+  const roots = ctx.tmpRoots.map(P.realish);
+  const root = roots.find((r) => P.isInside(abs, r));
+  if (!root || roots.some((r) => P.isInside(r, abs))) return false;
+  return !P.isInside(abs, ctx.cwdReal) && !P.isInside(ctx.cwdReal, abs);
+}
+
+function holdsCheckout(abs, ctx) {
+  const has = (d) => fs.existsSync(path.join(d, '.git'));
+  for (let d = abs; !ctx.tmpRoots.includes(d) && path.dirname(d) !== d; d = path.dirname(d)) if (has(d)) return true;
+  // Look a few levels down. A folder too big to check counts as holding one, so it asks.
+  let level = [abs];
+  let seen = 0;
+  for (let depth = 0; depth < 4 && level.length; depth++) {
+    const next = [];
+    for (const d of level) {
+      if (++seen > 1000) return true;
+      let kids = [];
+      try { kids = fs.readdirSync(d, { withFileTypes: true }); } catch { /* missing, or a file */ }
+      if (kids.some((k) => k.name === '.git')) return true;
+      for (const k of kids) if (k.isDirectory() && k.name !== 'node_modules') next.push(path.join(d, k.name));
+    }
+    level = next;
+  }
+  return false;
+}
+
+// May `rm -r` (or, with glob, `rm -f dir/*.x`) of this target run silently? Only for one
+// literal, fully resolved path in temp space that cannot lead anywhere else.
+function isThrowaway(target, ctx, glob = false) {
+  if (ctx.shared.moved || P.hasUnresolved(target)) return false;
+  let t = P.unlit(P.expandHome(target, ctx.home));
+  if (ctx.cwdKnown === false && !path.isAbsolute(t)) return false;
+  if (/[{}]/.test(t) || t.split('/').includes('..')) return false;
+  if (/[*?[]/.test(t)) {
+    if (!glob || path.basename(t).startsWith('.') || /[*?[]/.test(path.dirname(t))) return false;
+    t = path.dirname(t);
+  }
+  const abs = P.resolvePath(t, ctx.cwd, ctx.home);
+  return isTempPath(abs, ctx) && !holdsCheckout(abs, ctx);
 }
 
 function checkReadPath(p, ctx, how, strict) {
@@ -195,8 +295,10 @@ const MAIN_BRANCHES = /^(main|master|trunk|production|prod|release)$/;
 function gitParts(args) {
   let i = 0;
   let dir = null;
+  let custom = false; // -c / --git-dir / ...: not the repository or settings we would look up
   while (i < args.length) {
     const a = args[i];
+    if (/^(-c|--(git-dir|work-tree|namespace|exec-path|config-env)(=.*)?)$/.test(a)) custom = true;
     if (a === '-C') {
       const p = args[i + 1];
       if (p !== undefined) dir = dir === null || path.isAbsolute(p) ? p : path.join(dir, p);
@@ -205,7 +307,7 @@ function gitParts(args) {
     else if (a.startsWith('-')) i++;
     else break;
   }
-  return { sub: args[i], rest: args.slice(i + 1), dir };
+  return { sub: args[i], rest: args.slice(i + 1), dir, custom };
 }
 
 // Branch guard: ctx.currentBranch is a string or a lazy (dir) => string|null, where dir is the
@@ -213,17 +315,113 @@ function gitParts(args) {
 function protectedCurrentBranch(ctx, dir = null) {
   const list = ctx.protectedBranches;
   if (!list || !list.length) return null;
-  let b = ctx.currentBranch;
-  if (typeof b === 'function') { try { b = b(dir); } catch { b = null; } }
+  const b = branchAt(ctx, dir);
   return b && list.includes(b) ? b : null;
 }
 
-function gitRules(args, out, ctx = {}) {
+const gitDir = (ctx, dir) => path.resolve(ctx.cwd, P.unlit(P.expandHome(dir || '.', ctx.home)));
+
+function branchAt(ctx, dir) {
+  // Created earlier in this && chain (`git switch -c x && git commit`).
+  if (ctx.branch && ctx.branch.dir === gitDir(ctx, dir)) return ctx.branch.name;
+  const b = ctx.currentBranch;
+  if (typeof b !== 'function') return b;
+  // After a `cd` the lookup needs the directory we are in now.
+  try { return b(ctx.moved ? gitDir(ctx, dir) : dir); } catch { return null; }
+}
+
+// Read-only facts about the repository. null (unknown) always means: ask.
+const GIT_READS = ['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files', 'grep', 'merge-base', 'blame'];
+function gitFacts(args, ctx) {
+  const { dir, custom } = gitParts(args);
+  const at = gitDir(ctx, dir);
+  const usable = !custom && !ctx.shared.gitEnv && ctx.cwdKnown !== false && !P.hasUnresolved(dir || '');
+  return {
+    at,
+    usable,
+    // Nothing earlier in this command may have changed what we look up now.
+    after: (...allowed) => usable && ctx.shared.git.every((s) => GIT_READS.includes(s) || allowed.includes(s)),
+    run: (...a) => (usable && ctx.git ? ctx.git(at, a) : null),
+  };
+}
+
+// Checked-out files with no uncommitted (or untracked) content: overwriting them loses nothing.
+function pathsAreClean(args, paths, ctx) {
+  const f = gitFacts(args, ctx);
+  if (!paths.length || paths.some(P.hasUnresolved) || ctx.shared.moved || !f.after()) return false;
+  return f.run('status', '--porcelain', '--ignored', '--untracked-files=all', '--', ...paths.map(P.unlit)) === '';
+}
+
+// Every commit of the branch is also on a remote-tracking branch, a tag or a protected branch.
+function branchIsKept(args, names, ctx) {
+  const f = gitFacts(args, ctx);
+  if (!names.length || !f.after('worktree', 'checkout', 'switch', 'branch -D')) return false;
+  const keepers = (ctx.protectedBranches || []).map((b) => `refs/heads/${b}`);
+  return names.every((n) => {
+    if (P.hasUnresolved(n) || keepers.includes(`refs/heads/${n}`) || MAIN_BRANCHES.test(n)) return false;
+    return Boolean(f.run('for-each-ref', '--count=1', '--format=%(refname)', `--contains=refs/heads/${P.unlit(n)}`, 'refs/remotes', 'refs/tags', ...keepers));
+  });
+}
+
+// A plain rebase in a throwaway checkout: git refuses to start with uncommitted changes,
+// and the old commits stay in the reflog.
+function isThrowawayRebase(args, rest, ctx) {
+  if (rest.some((a) => /^-[a-zA-Z]*[ix]|^--(interactive|exec|autostash|update-refs|root)/.test(a))) return false;
+  const f = gitFacts(args, ctx);
+  const root = f.after('fetch') ? repo.findRoot(f.at) : null;
+  if (!root || !isTempPath(root, ctx)) return false;
+  const b = branchAt(ctx, gitParts(args).dir);
+  return !(b && (MAIN_BRANCHES.test(b) || (ctx.protectedBranches || []).includes(b)));
+}
+
+// Earlier git commands that leave remotes and the current branch alone.
+const KEEPS_REMOTES = ['add', 'commit', 'fetch', 'pull', 'merge', 'rebase', 'cherry-pick', 'rm', 'mv', 'tag', 'stash', 'worktree', 'push', 'branch -D'];
+
+function pushRules(args, rest, dir, out, ctx) {
+  const { short, long } = flagSet(rest);
+  const has = (...names) => names.some((n) => long.has(n) || (n.length === 2 && short.has(n[1])));
+  const pos = positional(rest.filter((a, i) => !['-o', '--push-option'].includes(rest[i - 1])));
+  const f = gitFacts(args, ctx);
+  const here = branchAt(ctx, dir);
+  const isProtected = (b) => (ctx.protectedBranches || []).includes(b);
+  let remote = pos[0] || 'origin';
+  let branches = pos.slice(1).map((a) => a.replace(/^\+/, '').split(':').pop().replace(/^refs\/heads\//, '')).map((b) => (b === 'HEAD' || b === '@' ? here : b));
+  if (pos.length < 2) {
+    // No refspec: ask git where this branch is pushed to (it need not be the same name).
+    const target = f.run('rev-parse', '--abbrev-ref', '@{push}');
+    const m = !pos[0] && target && /^([^/]+)\/(.+)$/.exec(target);
+    if (m) remote = m[1];
+    branches = [m ? m[2] : here];
+  }
+  if (isProtected(here) && branches.includes(here)) out.findings.push(Object.assign(mk('branch-guard', `git push from protected branch ${here}`, `push:${here}`), { once: true }));
+
+  const parts = [];
+  const force = has('--force', '-f', '--force-with-lease', '--force-if-includes', '--mirror') || rest.some((a) => /^\+\S/.test(a) && !a.startsWith('+-'));
+  const del = has('--delete', '-d', '--prune') || rest.some((a) => /^:\S/.test(a));
+  const other = branches.find((b) => b && isProtected(b) && !MAIN_BRANCHES.test(b));
+  if (force) parts.push('--force');
+  if (del) parts.push('delete');
+  if (branches.some((b) => b && MAIN_BRANCHES.test(b))) parts.push('to main/master');
+  else if (other) parts.push(`to protected branch ${other}`);
+  const high = parts.length > 0;
+  // "Allow for this session" covers one branch of one remote of one repository, and only when all of that is certain.
+  const once = high || !f.usable || !f.after(...KEEPS_REMOTES) || has('--tags', '--all', '--branches', '--follow-tags', '--repo', '--exec', '--receive-pack')
+    || branches.some((b) => !b) || rest.some(P.hasUnresolved);
+  const url = f.run('remote', 'get-url', '--push', '--all', remote) || '';
+  for (const b of branches) {
+    const reason = `git push${parts.length ? ' ' + parts.join(' ') : b && !rest.some(P.hasUnresolved) ? ` to ${b} on ${remote}` : ''}`;
+    const key = [repo.repoId(f.at) || f.at, remote, url, b || rest.join(' ')].join(' ');
+    out.findings.push(Object.assign(mk(high ? 'git-push-risky' : 'git-push', reason, key, high ? 'high' : 'normal'), once ? { once: true } : { covers: `later pushes to ${b} on ${remote} from this repository` }));
+  }
+}
+
+function gitRules(args, out, ctx) {
   const { sub, rest, dir } = gitParts(args);
   if (!sub) return;
   const { short, long } = flagSet(rest);
   const pos = positional(rest);
   const has = (...names) => names.some((n) => long.has(n) || (n.length === 2 && short.has(n[1])));
+  if ((sub === 'switch' && has('-c', '-C')) || (sub === 'checkout' && has('-b', '-B'))) ctx.newBranch = { dir: gitDir(ctx, dir), name: optValue(rest, ['-c', '-C', '-b', '-B'], []) };
   switch (sub) {
     case 'commit': {
       if (has('--dry-run')) return;
@@ -231,33 +429,9 @@ function gitRules(args, out, ctx = {}) {
       if (b) out.findings.push(mk('branch-guard', `git commit on protected branch ${b}`, `commit:${b}`));
       return;
     }
-    case 'push': {
-      const b = protectedCurrentBranch(ctx, dir);
-      if (b) {
-        const refs = pos.slice(1);
-        const targetsCurrent = !refs.length || refs.some((a) => {
-          const ref = a.replace(/^\+/, '');
-          const dst = ref.includes(':') ? ref.split(':').pop() : ref;
-          return dst.replace(/^refs\/heads\//, '') === b || (!ref.includes(':') && ref === 'HEAD');
-        });
-        if (targetsCurrent) out.findings.push(mk('branch-guard', `git push from protected branch ${b}`, `push:${b}`));
-      }
-      const force = has('--force', '-f', '--force-with-lease', '--force-if-includes', '--mirror') || rest.some((a) => /^\+\S/.test(a) && !a.startsWith('+-'));
-      const del = has('--delete', '-d') || rest.some((a) => /^:\S/.test(a));
-      const toMain = rest.some((a) => {
-        if (a.startsWith('-')) return false;
-        const ref = a.replace(/^\+/, '').split(':').pop().replace(/^refs\/heads\//, '');
-        return MAIN_BRANCHES.test(ref);
-      });
-      const parts = [];
-      if (force) parts.push('--force');
-      if (del) parts.push('delete');
-      if (toMain) parts.push('to main/master');
-      const reason = 'git push' + (parts.length ? ' ' + parts.join(' ') : '');
-      const high = force || del || toMain;
-      out.findings.push(mk(high ? 'git-push-risky' : 'git-push', reason, pos.join(' '), high ? 'high' : 'normal'));
+    case 'push':
+      pushRules(args, rest, dir, out, ctx);
       return;
-    }
     case 'reset':
       if (has('--hard', '--merge')) out.findings.push(mk('git-reset-hard', 'git reset --hard (discards changes)', pos.join(' '), 'high'));
       return;
@@ -267,22 +441,26 @@ function gitRules(args, out, ctx = {}) {
     case 'checkout': {
       const dd = rest.indexOf('--');
       if (has('-f', '--force') || has('--ours', '--theirs') || dd >= 0 || pos.includes('.')) {
-        if (!has('-b', '-B', '--orphan')) out.findings.push(mk('git-discard', 'git checkout that discards working-tree changes', rest.join(' ')));
+        if (dd >= 0 && !has('-f', '--force', '--ours', '--theirs', '-m', '--merge') && pathsAreClean(args, rest.slice(dd + 1), ctx)) return;
+        if (!has('-b', '-B', '--orphan')) out.findings.push(mk('git-discard', 'git checkout that overwrites files and loses their uncommitted changes', rest.join(' ')));
       }
       return;
     }
     case 'restore':
       if (has('--staged') && !has('--worktree', '-W')) return;
-      out.findings.push(mk('git-discard', 'git restore (discards working-tree changes)', rest.join(' ')));
+      out.findings.push(mk('git-discard', 'git restore (loses uncommitted changes)', rest.join(' ')));
       return;
     case 'switch':
       if (has('-f', '--force', '--discard-changes')) out.findings.push(mk('git-discard', 'git switch --discard-changes', rest.join(' ')));
       return;
     case 'branch':
-      if (short.has('D') || ((has('-d', '--delete')) && has('-f', '--force'))) out.findings.push(mk('git-branch-delete', 'git branch -D (force-deletes a branch)', pos.join(' ')));
+      if (short.has('D') || ((has('-d', '--delete')) && has('-f', '--force'))) {
+        if (!has('-r', '--remotes') && branchIsKept(args, pos, ctx)) return;
+        out.findings.push(mk('git-branch-delete', 'git branch -D (force-deletes a branch; its commits may exist nowhere else)', pos.join(' ')));
+      }
       return;
     case 'rebase':
-      if (has('--abort', '--quit')) return;
+      if (has('--abort', '--quit') || rest.join(' ') === '--continue' || isThrowawayRebase(args, rest, ctx)) return;
       out.findings.push(mk('git-rebase', 'git rebase (rewrites history)', pos.join(' ')));
       return;
     case 'stash':
@@ -311,6 +489,40 @@ function gitRules(args, out, ctx = {}) {
 const K8S_MUTATING = new Set(['apply', 'delete', 'scale', 'rollout', 'patch', 'replace', 'edit', 'drain', 'cordon', 'uncordon', 'taint', 'create', 'exec', 'cp', 'set', 'run', 'expose', 'autoscale', 'annotate', 'label', 'debug', 'attach', 'port-forward']);
 const AWS_READ = /^(get|describe|list|ls|head|show|view|read|batch-get|query|scan|lookup|search|filter|wait|help|validate|simulate|estimate|check|test|select|export-|verify|preview|detect|find|poll|tail|summarize)/;
 const CLOUD_MUT_WORDS = /^(create|delete|update|deploy|patch|resize|start|stop|reset|restart|apply|enable|disable|attach|detach|move|rotate|submit|purge|import|remove|add|set|assign|invoke|destroy|up|down|scale|swap|ssh|scp|rm|mv|cp|rsync|mk|load|insert|release|publish|promote|delegate|login)$|^(set|add|remove|delete|create|update)-/;
+
+// ---- commands that print or save a stored secret ------------------------------------
+// [words of the command (regexes, one per word), extra condition on the arguments]
+const kubePrints = (args) => args.some((a, i) => {
+  const o = /^(?:-[Aw]*o|--output)(?:=?(.+))?$/.exec(a);
+  return o ? !['wide', 'name'].includes(o[1] || args[i + 1]) : /^--template(=|$)/.test(a);
+});
+const SECRET_FETCH = {
+  az: [
+    [['keyvault', 'secret', 'show|download|backup']], [['keyvault', 'key|certificate', 'download']],
+    [['(.* )?(list-keys|show-connection-string)']], [['(.* )?keys', 'list']], [['(.* )?connection-string', 'show|list']],
+  ],
+  aws: [[['secretsmanager', '(batch-)?get-secret-value']], [['ssm', 'get-parameters?(-by-path)?'], (args) => args.includes('--with-decryption')]],
+  gcloud: [[['((alpha|beta) )?secrets', 'versions', 'access']]],
+  kubectl: [[['get', '(\\S+,)?secrets?([,./]\\S*)?'], kubePrints]],
+  vault: [[['kv', 'get']], [['read']]],
+  op: [[['read']]],
+};
+SECRET_FETCH.oc = SECRET_FETCH.kubectl;
+
+function secretRules(cmd, args, tokens, out, ctx) {
+  const rows = Object.hasOwn(SECRET_FETCH, cmd) ? SECRET_FETCH[cmd] : null;
+  if (!rows || args.some((a) => /^(--?help|-h)$/.test(a))) return;
+  // `~` marks a word right after a flag: it is that flag's value or the next word of the command, so both are tried.
+  const line = args.map((a, i) => (a.startsWith('-') ? '' : (i && /^-[^=]*$/.test(args[i - 1]) ? '~' : '') + a.replace(/\s/g, '_'))).filter(Boolean).join(' ');
+  for (const [want, when] of rows) {
+    const m = new RegExp(`^${want.map((w) => `(?:~\\S+ )*~?(${w})`).join(' ')}(?= |$)`).exec(line);
+    if (!m || (when && !when(args))) continue;
+    // "Allow for this session" covers this exact command line. Not offered when the secret's name is only known at run time.
+    const f = mk('secret-fetch', `prints or saves a stored secret (${cmd} ${m[0].replace(/~\S+ /g, '').replace('~', '')})`, ctx.shared.command);
+    out.findings.push(Object.assign(f, args.some(P.hasUnresolved) || tokens.some((t) => cmdName(t) === 'xargs') ? { once: true } : {}));
+    return;
+  }
+}
 
 function cloudRules(cmd, args, out) {
   const pos = positional(args);
@@ -432,7 +644,7 @@ function ghRules(args, out) {
     const method = (optValue(args, ['-X'], ['--method']) || '').toUpperCase();
     const writes = ['POST', 'PATCH', 'PUT', 'DELETE'].includes(method);
     const implicit = !method && args.some((a) => ['-f', '-F', '--field', '--raw-field', '--input'].includes(a));
-    if (writes || implicit) out.findings.push(mk('gh-api-write', `gh api ${method || 'POST'} (mutating API call)`, `gh api ${method || 'POST'}`, method === 'DELETE' ? 'high' : 'normal'));
+    if (writes || implicit) out.findings.push(mk('gh-api-write', `gh api ${method || 'POST'} (mutating API call)`, `gh api ${method || 'POST'} ${act}`, method === 'DELETE' ? 'high' : 'normal'));
   }
 }
 
@@ -527,6 +739,7 @@ function catastrophic(cmd, args, ctx, out) {
 
 // ---- segment classification ------------------------------------------------------
 function classifySegment(seg, ctx, depth, out) {
+  if (seg.forResolved) return; // `for x in a b`: the values are checked where $x is used
   for (const r of seg.redirects) {
     if (r.kind === 'write') {
       const f = checkWritePath(r.target, ctx, 'writing via redirection to');
@@ -542,9 +755,11 @@ function classifySegment(seg, ctx, depth, out) {
   if (!tokens.length) return;
   const cmd = cmdName(tokens[0]);
   const args = tokens.slice(1);
+  // `env -C dir cmd`, `uv run --directory dir cmd`: runs somewhere we did not follow.
+  if (seg.tokens.slice(0, -args.length || undefined).some((t) => /^(-[a-z]*C|--chdir|--directory)/.test(t))) ctx = Object.assign({}, ctx, { cwdKnown: false });
 
-  if (/[\u0001\u0002$]/.test(tokens[0]) || (tokens[0].startsWith('$') )) {
-    out.findings.push(mk('uncertain', 'command name comes from a variable/substitution', ''));
+  if (/[\u0001\u0002$]/.test(tokens[0]) || (seg.substituted && /[*?]|.\[/.test(tokens[0]) && tokens[0] !== '[[')) {
+    out.findings.push(mk('uncertain', 'the command to run comes from a variable or substitution, so it cannot be checked', ''));
   }
 
   // A heredoc into python/node is as unchecked as `python -c`, which is allowed (see Limits).
@@ -556,7 +771,8 @@ function classifySegment(seg, ctx, depth, out) {
 
   // Pipes into interpreters (curl | sh, base64 -d | bash ...)
   if (seg.pipedFromPrev) {
-    const prevCmd = seg.prevSeg ? cmdName(unwrapQuiet(seg.prevSeg.tokens)[0]) : '';
+    const prevCmds = seg.prevSeg ? (seg.prevSeg.variants || [seg.prevSeg.tokens]).map((t) => cmdName(unwrapQuiet(t)[0])) : [''];
+    const prevCmd = prevCmds.find((c) => NET_SRC.has(c)) || prevCmds[0];
     const prevDecode = seg.prevSeg && (prevCmd === 'base64' || seg.prevSeg.tokens.includes('-d') && prevCmd === 'openssl' || ['xxd', 'uudecode', 'gunzip', 'zcat'].includes(prevCmd));
     const net = NET_SRC.has(prevCmd);
     if (SHELLS.has(cmd) || cmd === 'source' || cmd === '.' || cmd === 'eval') {
@@ -575,7 +791,7 @@ function classifySegment(seg, ctx, depth, out) {
       const ci = args.findIndex((a) => /^-[A-Za-z]*c[A-Za-z]*$/.test(a));
       if (ci >= 0 && args[ci + 1] !== undefined) {
         if (depth >= MAX_DEPTH) out.findings.push(mk('uncertain', 'deeply nested shell -c', ''));
-        else classifyInto(args[ci + 1], ctx, depth + 1, out);
+        else classifyInto(childCommand(args[ci + 1], ctx), ctx, depth + 1, out);
       }
       return;
     }
@@ -591,8 +807,13 @@ function classifySegment(seg, ctx, depth, out) {
       const pos = positional(args);
       const rec = short.has('r') || short.has('R') || long.has('--recursive');
       const force = short.has('f') || long.has('--force');
-      if (rec) out.findings.push(mk('rm-recursive', `recursive delete: rm ${args.filter((a) => a.startsWith('-')).join(' ')} ${pos.join(' ')}`.replace(/\s+/g, ' ').trim(), pos.join(' ')));
-      else if (force && pos.some((t) => /[*?]/.test(t))) out.findings.push(mk('rm-force-glob', `forced delete with wildcard: rm ${pos.join(' ')}`, pos.join(' ')));
+      // xargs appends targets we cannot see.
+      const viaXargs = seg.tokens.some((t) => cmdName(t) === 'xargs');
+      const risky = pos.filter((t) => viaXargs || !isThrowaway(t, ctx, !rec));
+      const once = pos.some(P.hasUnresolved) ? { once: true } : {};
+      if (rec) {
+        if (risky.length || !pos.length) out.findings.push(Object.assign(mk('rm-recursive', `recursive delete: rm ${args.filter((a) => a.startsWith('-')).join(' ')} ${risky.join(' ')}`.replace(/\s+/g, ' ').trim(), risky.join(' ')), once));
+      } else if (force && risky.some((t) => /[*?]/.test(t))) out.findings.push(Object.assign(mk('rm-force-glob', `forced delete with wildcard: rm ${risky.join(' ')}`, risky.join(' ')), once));
       break;
     }
     case 'rimraf': case 'shred':
@@ -604,13 +825,22 @@ function classifySegment(seg, ctx, depth, out) {
         if (['-exec', '-execdir', '-ok', '-okdir'].includes(args[i])) {
           const sub = [];
           for (let j = i + 1; j < args.length && args[j] !== ';' && args[j] !== '+'; j++) sub.push(args[j]);
-          if (sub.length) classifySegment({ tokens: sub, redirects: [], raw: sub.join(' '), heredocs: [], pipedFromPrev: false, prevSeg: null }, ctx, depth + 1, out);
+          if (sub.length) classifySegment({ tokens: sub, redirects: [], raw: sub.join(' '), heredocs: [], pipedFromPrev: false, prevSeg: null }, args[i].endsWith('dir') ? Object.assign({}, ctx, { cwdKnown: false }) : ctx, depth + 1, out);
         }
       }
       break;
     }
-    case 'git': gitRules(args, out, ctx); break;
+    case 'git': {
+      gitRules(args, out, ctx);
+      const g = gitParts(args);
+      ctx.shared.git.push(g.sub === 'branch' && flagSet(g.rest).short.has('D') ? 'branch -D' : g.sub);
+      break;
+    }
     case 'gh': ghRules(args, out); break;
+    case 'pi':
+      // Only a person turns prompts off, so a model starting a child agent that way asks every time.
+      if (args.some((a) => /^--yolo(=|$)|^\/(yolo|auto\s+(yolo|off))\b/i.test(a))) out.findings.push(Object.assign(mk('yolo-launch', 'starts a Pi agent in yolo mode (no prompts)', '', 'high'), { once: true }));
+      break;
     case 'curl': case 'wget': {
       curlRules(cmd, args, out, ctx);
       const o = cmd === 'curl' ? optValue(args, ['-o'], ['--output']) : optValue(args, ['-O', '-P'], ['--output-document', '--directory-prefix']);
@@ -649,13 +879,14 @@ function classifySegment(seg, ctx, depth, out) {
   pipRules(cmd, args, ctx, out);
   infraRules(cmd, args, out);
   cloudRules(cmd, args, out);
+  secretRules(cmd, args, seg.tokens, out, ctx);
   systemRules(cmd, args, out);
 
   // Destination / target path checks for file-mutating commands
   if (WRITE_ALL.has(cmd) || WRITE_DEST_LAST.has(cmd) || (cmd === 'sed' && (flagSet(args).short.has('i') || args.some((a) => a.startsWith('--in-place')))) || ['chmod', 'chown', 'chgrp'].includes(cmd)) {
     let targets = positional(args);
     if (['chmod', 'chown', 'chgrp'].includes(cmd)) targets = targets.slice(1);
-    if (cmd === 'sed' && !args.some((a) => a === '-e' || a === '-f')) targets = targets.slice(1);
+    if (cmd === 'sed') targets = sedArgs(args).files;
     const tflag = optValue(args, ['-t'], ['--target-directory']);
     if (WRITE_DEST_LAST.has(cmd)) targets = tflag ? [tflag] : targets.slice(-1);
     for (const t of targets) {
@@ -667,12 +898,14 @@ function classifySegment(seg, ctx, depth, out) {
 
   // Reading secrets via any command's arguments
   if (!NO_ARG_SCAN.has(cmd) && !(cmd === 'git' && gitParts(args).sub === 'check-ignore')) {
-    for (const a of args) {
+    const code = codeArgs(cmd, args);
+    for (const [i, a] of args.entries()) {
+      if (code.has(i)) continue;
       let v = a;
       if (a.startsWith('--') && a.includes('=')) v = a.slice(a.indexOf('=') + 1);
       else if (a.startsWith('-')) continue;
       if (!v || /\s/.test(v) || /[\u0001\u0002]/.test(v)) continue;
-      if (!/[./~]/.test(v)) continue;
+      if (!/[./~]/.test(v) && !ctx.moved) continue; // after a cd, a bare word may be a file in a secrets directory
       const f = checkReadPath(v, ctx, `${cmd} touches`, false);
       if (f) out.findings.push(f);
     }
@@ -683,6 +916,14 @@ function unwrapQuiet(tokens) {
   return unwrap(tokens, { findings: [], denies: [] });
 }
 
+// The argument of `bash -c`: the outer shell has already expanded it, so a `$X` left in it is
+// an unknown value even inside inner single quotes, and an escaped \$X belongs to the inner shell.
+function childCommand(arg, ctx) {
+  return P.unlit(arg.replace(/\$HOME\b|\$\{HOME\}/g, () => ctx.home).replace(/\$(\{[^}]*\}|\w+|[@*#?$!-])/g, SUB));
+}
+
+const words = (s) => s.replace(/\s+/g, ' ').trim();
+
 function classifyInto(command, ctx, depth, out) {
   if (depth === 0 && FORK_BOMB.test(command)) out.denies.push({ id: 'fork-bomb', reason: 'fork bomb' });
   const parsed = parseShell(command);
@@ -690,19 +931,31 @@ function classifyInto(command, ctx, depth, out) {
   const cfg = ctx.config || {};
   for (const d of cfg.deny || []) if (d.re.test(command)) out.denies.push({ id: 'config-deny', reason: `matches deny rule /${d.source}/` });
   for (const seg of parsed.segments) {
-    const text = seg.raw.trim();
-    let denied = false;
-    for (const d of cfg.deny || []) if (d.re.test(text)) { out.denies.push({ id: 'config-deny', reason: `matches deny rule /${d.source}/` }); denied = true; }
-    if (denied) continue;
+    const c = cmdName(unwrapQuiet(seg.tokens)[0]);
+    // A link or move may put something valuable where a check sees only temp files.
+    if (['ln', 'mv', 'mount'].includes(c)) ctx.shared.moved = true;
+    if (seg.tokens.some((t) => /^GIT_(?!EDITOR|SEQUENCE_EDITOR|PAGER|TERMINAL_PROMPT)\w*=/.test(t))) ctx.shared.gitEnv = true;
+  }
+  walk(parsed, ctx, (seg, v, c) => {
+    const raw = seg.raw.trim();
+    const resolved = P.unlit(v.tokens.join(' '));
+    const matches = (r, any) => (v.substituted ? (any && r.re.test(raw)) || r.re.test(resolved) : r.re.test(raw));
+    const denied = (cfg.deny || []).filter((d) => matches(d, true));
+    if (denied.length) {
+      for (const d of denied) out.denies.push({ id: 'config-deny', reason: `matches deny rule /${d.source}/` });
+      return;
+    }
     // Always run built-in analysis for catastrophic patterns and structure.
     const local = { findings: [], denies: out.denies };
-    classifySegment(seg, ctx, depth, local);
-    for (const a of cfg.ask || []) if (a.re.test(text)) local.findings.push(mk('config-ask', `matches ask rule /${a.source}/`, a.source));
-    const allowed = (cfg.allow || []).some((a) => a.re.test(text));
+    classifySegment(Object.assign({}, seg, v), c, depth, local);
+    for (const a of cfg.ask || []) if (matches(a, true)) local.findings.push(mk('config-ask', `matches ask rule /${a.source}/`, a.source));
+    // The same words mean something else in another directory.
+    for (const f of local.findings) if (c.moved && /^(rm-|find-|git-(?!push))/.test(f.id) && !f.part) f.signature += ` in ${c.cwd}`;
+    for (const f of local.findings) if (!f.part) f.part = words(raw);
+    const allowed = (cfg.allow || []).some((a) => matches(a, false));
     // user-level "allow" can suppress ordinary findings but never "uncertain" ones
-    const keep = allowed ? local.findings.filter((f) => f.id === 'uncertain' || f.id === 'config-ask') : local.findings;
-    out.findings.push(...keep);
-  }
+    out.findings.push(...(allowed ? local.findings.filter((f) => f.id === 'uncertain' || f.id === 'config-ask') : local.findings));
+  });
 }
 
 function classifyBash(command, ctx) {
@@ -711,7 +964,10 @@ function classifyBash(command, ctx) {
   c.cwd = c.cwd || process.cwd();
   c.cwdReal = P.realish(path.resolve(c.cwd));
   c.tmpRoots = c.tmpRoots || P.tmpRoots();
+  c.shared = { command: String(command), git: [], moved: false, gitEnv: false }; // what earlier parts of the command did
   const out = { findings: [], denies: [] };
+  // The parser uses these as markers.
+  if (/[\u0001-\u0004]/.test(String(command))) out.findings.push(mk('uncertain', 'the command contains control characters', ''));
   classifyInto(String(command == null ? '' : command), c, 0, out);
   // de-duplicate
   const seen = new Set();

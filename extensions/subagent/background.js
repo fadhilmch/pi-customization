@@ -14,7 +14,7 @@ function createRegistry({ emit = () => {}, now = Date.now, onChange = () => {} }
   function start({ label, task }) {
     const id = `bg-${++seq}`;
     const controller = new AbortController();
-    const entry = { id, label, status: 'running', startedAt: now(), endedAt: undefined, text: '', runs: [], controller, collected: false, promise: null };
+    const entry = { id, label, status: 'running', startedAt: now(), endedAt: undefined, text: '', runs: [], controller, collected: false, announced: false, promise: null };
     entries.set(id, entry);
     const settle = (status, result) => {
       entry.status = status;
@@ -65,13 +65,22 @@ function createRegistry({ emit = () => {}, now = Date.now, onChange = () => {} }
     });
   }
 
+  // One line per finished run the model has neither collected nor been told about. Cancelled runs ended on purpose.
+  function takeFinished() {
+    const fresh = list().filter((e) => (e.status === 'done' || e.status === 'failed') && !e.collected && !e.announced);
+    return fresh.map((e) => {
+      e.announced = true;
+      return `Subagent run ${e.id} (${e.label}) ${e.status} after ${formatDuration(e.endedAt - e.startedAt)}. Collect its report with subagent_wait.`;
+    });
+  }
+
   function cancel(selected) {
     for (const e of selected) if (e.status === 'running') e.controller.abort();
   }
 
   const killAll = () => cancel(list());
 
-  return { start, get, list, select, wait, cancel, killAll };
+  return { start, get, list, select, wait, takeFinished, cancel, killAll };
 }
 
 function costOf(entry) {

@@ -37,6 +37,8 @@ function lines(produce: (width: number) => string[]) {
 }
 
 export default function (pi: ExtensionAPI) {
+  // Nobody is there to approve a plan, so an unattended session must not be able to enter (or resume) plan mode.
+  if (process.env.PI_UNATTENDED === "1" || process.env.FM_TASK_ID) return;
   let planMode = false;
   let savedTools: string[] | undefined;
   let lastSubmitted: string | undefined; // previous exit_plan_mode submission, for the diff on a revised plan

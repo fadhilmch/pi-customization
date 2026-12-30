@@ -4,8 +4,25 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Changed
+
+- `auto-mode`: commands that print or save a stored secret's value ask (`secret-fetch`): Azure Key Vault and account keys, AWS Secrets Manager and SSM, `gcloud secrets`, `kubectl get secret -o yaml`, `vault`, `op read`. Listing names stays silent.
+- `auto-mode`: fewer needless prompts. Literal variables, `for` lists and `cd` are followed and the resolved command is classified; sed scripts, search patterns and `--query`/`--jq` expressions are no longer read as file paths; the repository's own (verified) worktrees count as the project; deleting one literal path below a temp directory, `git checkout -- <clean path>`, `git branch -D` of a branch whose commits exist elsewhere, and a plain rebase in a temp checkout run silently. Following variables and `cd` also catches writes and secret reads that were missed before.
+- `auto-mode`: "Allow for this session" on a `git push` now covers later pushes to the same branch, remote and repository, and is no longer offered for force pushes, remote deletes or protected branches. `gh api` approvals are per endpoint.
+- `auto-mode`: the prompt says why a call is risky and which part of a long command triggered it.
+- `auto-mode`: unattended workers (`PI_UNATTENDED=1` or `FM_TASK_ID`) get risky calls blocked with instructions instead of a dialog nobody answers. A firstmate worker can still write its own report, status and inbox files under `FM_HOME`.
+
+### Fixed
+
+- `bg-shell`: a filtered `output` read that overlapped the job's exit could lose its last line and drop the exit notice. The test suite no longer depends on fixed delays.
+
 ### Added
 
+- `auto-mode`: `/yolo` and `pi --yolo` turn prompts off for the session (the existing `off` mode under a clearer name; `off` still works). Catastrophic commands and your `deny` rules stay blocked, and what would have asked is logged as `allowed (yolo)`. `/auto` without an argument and Ctrl+Alt+A now switch only between `auto` and `ask`. A model starting `pi --yolo` from bash asks every time.
+- `bg-shell`, `subagent`: an idle agent is woken when a background job or run finishes, with one short message for work that finishes together. Results it already read, stopped jobs and cancelled runs do not wake it, and after 10 automatic turns without user input it waits for you. `"wake": false` in `bg-shell.json` or `subagent.json` turns it off.
+- `bg-shell`: `bash_bg` action `wait` blocks until a job exits, new output matches a pattern or a time limit passes. The model is told not to `sleep`.
+- `subagent`: `"backend": "hc"` in `subagent.json` shows each child as a terminal under its parent in the Herdr app. Off by default; falls back to a plain process.
+- Unattended workers: with `PI_UNATTENDED=1` or a non-empty `FM_TASK_ID`, `ask-user`, `plan-mode`, `subagent` and `notify` register nothing, `git-checkpoint` takes no automatic checkpoints, and `quick-memory` leaves `# ...` messages to the model.
 - `notebook`: `.ipynb` reads render bounded cell source and useful text/error output; `notebook_edit` supports replace/insert/delete with ids for nbformat 4.5+ and clears stale code results.
 - `bg-shell`: `bash_bg` starts, reads, lists and stops background shell jobs, with readiness waits, incremental logs, folded output, process-group cleanup, exit notices and `/jobs`.
 - `bench/auto-mode` (labelled command fixtures, reports false asks and misses) and `bench/output-diet` (tokens saved per folder), both local scripts with their own README; `tests/bench.test.js` covers them.
@@ -66,6 +83,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Fixed
 
+- `output-diet`: results of nested tool calls (codemode scripts) are left alone. Folding them dropped the structured result, so a script reading `r.output` or `r.exit_code` got `undefined`.
 - `plan-mode`: `notebook_edit` and `bash_bg` starts are blocked while planning (and confirmed, showing the command, under "Approve & keep asking"); tools activated by other extensions, such as `tool_search`, or loaded during planning survive entering and leaving plan mode.
 - `auto-mode`: the branch guard follows `git -C <dir>` instead of the session's own branch.
 - `auto-mode`: commands inside loops, `if` blocks and `{ ...; }` groups, and after `uv run` / `poetry run`, are now classified (before, `for f in a; do rm -rf $f; done` ran without asking). No more false asks for interpreter heredocs, data piped into `python -c`, plain `$'\t'`, and `az` / `gcloud` `--help`.

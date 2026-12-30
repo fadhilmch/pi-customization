@@ -13,10 +13,13 @@ const mod = await import(pathToFileURL(indexPath).href);
 const handlers = {};
 const commands = {};
 const shortcuts = {};
+const flags = {};
 const pi = {
   on(name, fn) { handlers[name] = fn; },
   registerCommand(name, opts) { commands[name] = opts; },
   registerShortcut(key, opts) { shortcuts[key] = opts; },
+  registerFlag(name, opts) { flags[name] = opts.default; },
+  getFlag: (name) => flags[name],
 };
 mod.default(pi);
 
@@ -86,6 +89,23 @@ await commands.auto.handler('bogus', ctx);
 r.bogus = log.notifications.at(-1);
 await shortcuts['ctrl+alt+a'].handler(ctx); // auto -> ask
 r.shortcutStatus = log.statuses.at(-1);
+
+// yolo: remembers the mode it replaced (ask here)
+await commands.yolo.handler('', ctx);
+r.yoloOn = [log.statuses.at(-1)[1], ...log.notifications.at(-1)];
+await commands.yolo.handler('', ctx);
+r.yoloToggledOff = log.statuses.at(-1)[1];
+await commands.yolo.handler('off', ctx);
+r.yoloOffAgain = log.statuses.at(-1)[1];
+await commands.yolo.handler('maybe', ctx);
+r.yoloBogus = [log.statuses.at(-1)[1], log.notifications.at(-1)[1]];
 r.completions = commands.auto.getArgumentCompletions('a');
+
+
+// pi -p --yolo: honoured without a UI
+flags.yolo = true;
+await handlers.session_start({ type: 'session_start' }, noUi);
+r.flagNoUi = (await call('git push', noUi)) ?? null;
+r.flagCatastrophic = (await call('rm -rf /', noUi)) ?? null;
 
 console.log(JSON.stringify(r));

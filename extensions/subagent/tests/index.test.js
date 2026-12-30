@@ -8,6 +8,10 @@ const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
 
+// The unattended tests set these; a supervised worker running this suite has FM_TASK_ID set already.
+delete process.env.FM_TASK_ID;
+delete process.env.PI_UNATTENDED;
+
 const canStrip = typeof Module.stripTypeScriptTypes === 'function';
 
 function loadExtension(file) {
@@ -210,3 +214,45 @@ test('subagent index: background run returns an id, subagent_wait collects it, t
     else process.env.PI_CODING_AGENT_DIR = prevDir;
   }
 });
+
+test('subagent index: an idle agent is woken for a finished background run', { skip: !canStrip && 'needs Module.stripTypeScriptTypes' }, async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-wake-'));
+  const child = path.join(home, 'child.js');
+  fs.writeFileSync(child, "process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'report' }], stopReason: 'stop' } }) + '\\n');");
+  const prevDir = process.env.PI_CODING_AGENT_DIR;
+  const prevArgv = process.argv[1];
+  t.after(() => {
+    process.argv[1] = prevArgv;
+    if (prevDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = prevDir;
+  });
+  process.env.PI_CODING_AGENT_DIR = home;
+  process.argv[1] = child;
+  const pi = fakePi(['read', 'write', 'edit', 'bash']);
+  let sent;
+  pi.sendMessage = (...args) => { sent = args; };
+  loadExtension(path.join(__dirname, '..', 'index.ts'))(pi);
+  const c = ctx(home, { hasUI: true, isIdle: () => true, ui: { notify() {}, setWidget() {} } });
+  await pi.handlers.session_start[0]({}, c);
+  const r = await pi.tools.subagent.execute('1', { agent: 'scout', task: 'look', background: true }, undefined, undefined, c);
+  assert.match(r.content[0].text, /will be woken/);
+  for (const end = Date.now() + 15000; !sent && Date.now() < end;) await new Promise((resolve) => setTimeout(resolve, 20));
+  const [message, options] = sent;
+  assert.match(message.content, /^Subagent run bg-1 \(scout: look\) done after .*subagent_wait\.$/);
+  assert.equal(options.triggerTurn, true);
+  await pi.handlers.session_shutdown[0]({ reason: 'quit' }, c);
+});
+
+// Runs fn once per way of marking a session unattended.
+async function unattended(fn) {
+  for (const [key, value] of [['PI_UNATTENDED', '1'], ['FM_TASK_ID', 'fix-login-k3']]) {
+    process.env[key] = value;
+    try { await fn(); } finally { delete process.env[key]; }
+  }
+}
+
+test('unattended: subagent registers nothing', { skip: !canStrip && 'needs Module.stripTypeScriptTypes' }, () => unattended(() => {
+  const pi = fakePi(['read', 'write', 'edit']);
+  loadExtension(path.join(__dirname, '..', 'index.ts'))(pi);
+  assert.deepEqual([pi.tools, pi.commands, pi.handlers], [{}, {}, {}]);
+}));

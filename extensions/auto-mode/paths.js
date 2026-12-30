@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { unlit } = require('./shell.js');
 
 function expandHome(p, home) {
   if (p === '~') return home;
@@ -35,7 +36,7 @@ function realish(abs) {
 }
 
 function resolvePath(p, cwd, home) {
-  return realish(path.resolve(cwd, expandHome(String(p), home)));
+  return realish(path.resolve(cwd, unlit(expandHome(String(p), home))));
 }
 
 function isInside(abs, root) {
@@ -127,6 +128,6 @@ function matchesGlob(abs, glob, home) {
 }
 
 module.exports = {
-  expandHome, hasUnresolved, realish, resolvePath, isInside, isScratch, tmpRoots,
+  expandHome, unlit, hasUnresolved, realish, resolvePath, isInside, isScratch, tmpRoots,
   secretKind, writeKind, globToRegExp, matchesGlob,
 };

@@ -5,6 +5,7 @@ const path = require('node:path');
 const { applyOverrides, ISOLATION_MODES } = require('./agents.js');
 const { buildChildArgs, outputBudget, piInvocation } = require('./args.js');
 const { createRun, runChild, mapLimit, isFailed, finish } = require('./run.js');
+const { hcSpawner } = require('./hc.js');
 const { modelText } = require('./output.js');
 const worktrees = require('./worktree.js');
 
@@ -100,6 +101,7 @@ async function executeSubagent(params, opts) {
 
   const depth = (Number(env.PI_SUBAGENT_DEPTH) || 0) + 1;
   const childEnv = { ...env, PI_SUBAGENT_DEPTH: String(depth) };
+  const spawnFor = config.backend === 'hc' ? hcSpawner({ env }) : undefined;
   const timeoutMs = (config.timeoutMinutes || 0) * 60000;
   // Parallel reports share roughly two single budgets, so fanning out does not multiply what the parent reads.
   const share = mode === 'parallel' ? Math.max(1500, Math.floor((2 * config.maxOutputChars) / items.length)) : config.maxOutputChars;
@@ -133,7 +135,7 @@ async function executeSubagent(params, opts) {
       wt = made.worktree;
       childCwd = wt.cwd;
     }
-    await run(r, { command: inv.command, args: inv.args, cwd: childCwd, env: childEnv, signal, timeoutMs, maxTurns: agent.maxTurns, onUpdate: emit });
+    await run(r, { command: inv.command, args: inv.args, cwd: childCwd, env: childEnv, signal, timeoutMs, maxTurns: agent.maxTurns, onUpdate: emit, spawn: spawnFor?.(agent.name) });
     if (wt) r.worktree = { branch: wt.branch, dir: wt.dir, ...worktree.finalize(wt) };
     return r;
   };

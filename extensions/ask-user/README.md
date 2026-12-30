@@ -92,6 +92,8 @@ The tool definition (description, parameter schema, prompt snippet and guideline
 
 Without an interactive TUI (`pi -p`, `--mode json`, `--mode rpc`, or `ctx.hasUI` false) the tool returns at once with a result telling the model the user cannot be asked and to proceed with the recommended option or a sensible default and state the assumption. It never waits.
 
+In an [unattended worker](../../README.md#unattended-workers) (`PI_UNATTENDED=1` or `FM_TASK_ID` set) the tool is not registered.
+
 Plan mode: [`plan-mode`](../plan-mode/) only removes `write` and `edit` while planning, so `ask_user` (read-only) stays available. A test in plan-mode pins this.
 
 ## Limits

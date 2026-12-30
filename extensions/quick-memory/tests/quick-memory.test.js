@@ -4,6 +4,10 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
+
+// The unattended tests set these; a supervised worker running this suite has FM_TASK_ID set already.
+delete process.env.FM_TASK_ID;
+delete process.env.PI_UNATTENDED;
 const { parseNote, agentDir, appendBullet, saveNote, projectFile, userFile } = require('../memory.js');
 
 test('parseNote accepts "# note" on one line only', () => {
@@ -222,3 +226,19 @@ test('index.ts: secret refusal, duplicate skip, /memory editor and /memory undo'
   delete process.env.PI_CODING_AGENT_DIR;
   fs.rmSync(dir, { recursive: true });
 });
+
+// Runs fn once per way of marking a session unattended.
+async function unattended(fn) {
+  for (const [key, value] of [['PI_UNATTENDED', '1'], ['FM_TASK_ID', 'fix-login-k3']]) {
+    process.env[key] = value;
+    try { await fn(); } finally { delete process.env[key]; }
+  }
+}
+
+test('unattended: a typed "# ..." message goes to the model without a dialog', { skip: !canStrip && 'needs --experimental-strip-types' }, () => unattended(async () => {
+  const mod = await import(pathToFileURL(path.join(__dirname, '..', 'index.ts')).href);
+  let handler;
+  mod.default({ on: (e, h) => { if (e === 'input') handler = h; }, registerCommand: () => {} });
+  const ctx = { mode: 'tui', hasUI: true, cwd: os.tmpdir(), ui: { select: () => assert.fail('no dialog') } };
+  assert.deepEqual(await handler({ type: 'input', text: '# rebase first', source: 'interactive' }, ctx), { action: 'continue' });
+}));

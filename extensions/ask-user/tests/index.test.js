@@ -7,6 +7,10 @@ const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
 
+// The unattended tests set these; a supervised worker running this suite has FM_TASK_ID set already.
+delete process.env.FM_TASK_ID;
+delete process.env.PI_UNATTENDED;
+
 function load(file) {
   const source = fs.readFileSync(file, 'utf8');
   const js = Module.stripTypeScriptTypes(source).replace('export default function', 'module.exports = function');
@@ -45,4 +49,27 @@ test('ask_user registers model-only by default and deferred on user config', asy
   const noSearch = register(false);
   await noSearch.events.session_start[0]({}, { hasUI: false });
   assert.ok(noSearch.pi.active.includes('ask_user'));
+});
+
+// Runs fn once per way of marking a session unattended.
+async function unattended(fn) {
+  for (const [key, value] of [['PI_UNATTENDED', '1'], ['FM_TASK_ID', 'fix-login-k3']]) {
+    process.env[key] = value;
+    try { await fn(); } finally { delete process.env[key]; }
+  }
+}
+
+test('unattended: ask_user is not registered', () => unattended(() => {
+  const registered = [];
+  load(path.join(__dirname, '..', 'index.ts'))({ registerTool: (t) => registered.push(t.name), on: (n) => registered.push(n) });
+  assert.deepEqual(registered, []);
+}));
+
+test('attended: other values of the markers change nothing', () => {
+  process.env.PI_UNATTENDED = '0'; process.env.FM_TASK_ID = '';
+  try {
+    const registered = [];
+    load(path.join(__dirname, '..', 'index.ts'))({ registerTool: (t) => registered.push(t.name), on() {} });
+    assert.deepEqual(registered, ['ask_user']);
+  } finally { delete process.env.PI_UNATTENDED; delete process.env.FM_TASK_ID; }
 });

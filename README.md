@@ -15,7 +15,7 @@ Install all of it, or only the tools you want. Each extension is self-contained 
 | Extension | What it does | Preview |
 |---|---|---|
 | [`claude-look`](extensions/claude-look/) | `⏺` bullets, `⏺ Bash(cmd)` tool lines with `⎿` output folded to 3 lines, red/green diffs, teal spinner with elapsed time and tokens, welcome box. `claude-dark` and `claude-light` themes; `/claude-look on\|compact\|off`. | [png](docs/media/claude-look.png) |
-| [`auto-mode`](extensions/auto-mode/) | Rule-based gate: safe tool calls run silently, risky ones ask (force push, `rm -rf`, `sudo`, deploys, secrets, writes outside the project, commits on `main`), catastrophic ones are blocked. `/auto`, `/auto test <cmd>` dry run, `/auto log`, `ctrl+alt+a`. | [png](docs/media/auto-mode.png) |
+| [`auto-mode`](extensions/auto-mode/) | Rule-based gate: safe tool calls run silently, risky ones ask (force push, `rm -rf`, `sudo`, deploys, secrets, writes outside the project, commits on `main`), catastrophic ones are blocked. `/auto`, `/yolo` or `pi --yolo` for no prompts, `/auto test <cmd>` dry run, `/auto log`, `ctrl+alt+a`. | [png](docs/media/auto-mode.png) |
 | [`plan-mode`](extensions/plan-mode/) | Read-only research mode; approve (or edit) a plan before anything is written, with a diff when the plan is revised. Approved plans are saved to `.pi/plans/`. `/plan`, `ctrl+alt+p`, `pi --plan`. | [png](docs/media/plan-mode.png) |
 | [`todo`](extensions/todo/) | A `todo` tool for multi-step work, shown above the editor as `☒ ◼ ☐`. `/todos`, `/todos done <n>`. | [png](docs/media/todo.png) |
 | [`ask-user`](extensions/ask-user/) | `ask_user` tool (Claude Code's AskUserQuestion): the model asks 1-4 multiple-choice questions in a TUI picker, with an automatic "Other" free-text choice and optional per-option previews, instead of guessing. Falls back to "use your default" without a UI. | [png](docs/media/ask-user.png) |
@@ -52,6 +52,19 @@ Limits: the templates assume `git` (and, for `/pr`, a local base branch; they do
 
 Themes: `claude-dark` (Claude Code's dark palette, shipped inside `claude-look`) and `midnight-aurora` (neon pink/teal/lime, in `themes/`).
 
+## Unattended workers
+
+When another agent starts Pi in a terminal and supervises it, nobody answers dialogs. Set `PI_UNATTENDED=1` for such a session; a non-empty `FM_TASK_ID`, which [firstmate](https://github.com/kunchenguid/firstmate) sets for its ship and scout workers, does the same. The session you talk to yourself should have neither, and keeps everything.
+
+| Extension | When unattended |
+|---|---|
+| `ask-user`, `plan-mode`, `subagent` | Not loaded: no `ask_user`, no plan mode (`pi --plan` stops with an unknown option error), no nested helpers. The model puts questions in its reply or wherever its instructions say. |
+| `notify` | Silent. |
+| `git-checkpoint` | Takes no automatic checkpoints. They are shared by all worktrees of a repo, so workers would push your own out of `/rewind`. |
+| `quick-memory` | A message starting with `# ` goes to the model instead of opening the "remember" dialog. |
+
+The others work as usual; none of them waits for a person. For `auto-mode`, see its README.
+
 ## Keeping tool definitions small
 
 `/context` shows active tools and their estimated token sizes. These user configs support `exposure: "direct"` (default) or `"deferred"`: `ask-user.json`, `subagent.json`, `bg-shell.json`, and `notebook.json` in `~/.pi/agent/`. `direct` means the tool is declared to the model while active; for `ask_user` and `subagent` (tools that ask the user or orchestrate processes) it is registered as Pi's `model-only`, so codemode scripts cannot call them. Project config cannot change exposure. The `todo` and `exit_plan_mode` tools are not part of this setting.
@@ -71,7 +84,6 @@ Things this repo does not do, and does not plan to, because good Pi packages alr
 | Need | Package | Install | Notes |
 |---|---|---|---|
 | Web search and fetch | [`pi-web-access`](https://github.com/nicobailon/pi-web-access) | `pi install npm:pi-web-access` | No name collisions. |
-| MCP servers | [`pi-mcp-adapter`](https://github.com/nicobailon/pi-mcp-adapter) | `pi install npm:pi-mcp-adapter` | No name collisions. |
 | Modal Vim keys | [`pi-vimmode`](https://github.com/pekochan069/pi-vimmode) | `pi install npm:pi-vimmode` | Replaces the old `vim-editor` extension (visual modes, operators, Ex commands, macros, `/vimmode off`). It replaces the editor, so only one editor extension can be active. |
 | Searchable long-term memory | [`pi-memory`](https://github.com/jayzeng/pi-memory) | `pi install npm:pi-memory` | No name collisions. Model-driven memory tools with search; `quick-memory` stays the zero-cost way to add a line to `AGENTS.md`. |
 | No-LLM compaction and recall | [`pi-vcc`](https://github.com/sting8k/pi-vcc) | see its README for the package name | Only replaces `/compact` when you turn it on. |

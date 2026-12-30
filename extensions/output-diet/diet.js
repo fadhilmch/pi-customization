@@ -108,9 +108,11 @@ function createDiet({ loadConfig, fs = fsDefault, os = osDefault, emit = () => {
     onToolResult(event, ctx) {
       if (!state.cfg.enabled) return undefined;
       try {
+        if ((event.toolName === 'edit' || event.toolName === 'write') && typeof event.input?.path === 'string') state.tracker.invalidatePath(event.input.path);
+        // Made by another tool (a codemode script): it needs the structured result, which Pi drops when content is replaced.
+        if (event.parentToolCallId) return undefined;
         if (event.toolName === 'bash') return foldBash(event, ctx);
         if (event.toolName === 'read' && state.cfg.dedupeReads) return dedupeRead(event, ctx);
-        if ((event.toolName === 'edit' || event.toolName === 'write') && typeof event.input?.path === 'string') state.tracker.invalidatePath(event.input.path);
       } catch { /* never break a tool result */ }
       return undefined;
     },

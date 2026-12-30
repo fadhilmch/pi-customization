@@ -8,6 +8,10 @@ const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
 
+// The unattended tests set these; a supervised worker running this suite has FM_TASK_ID set already.
+delete process.env.FM_TASK_ID;
+delete process.env.PI_UNATTENDED;
+
 function loadExtension(file) {
   const src = fs.readFileSync(file, 'utf8');
   const js = Module.stripTypeScriptTypes(src).replace('export default function', 'module.exports = function');
@@ -84,3 +88,17 @@ test('notify: handlers notify only for long, non-aborted runs; prompt timer canc
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+// Runs fn once per way of marking a session unattended.
+async function unattended(fn) {
+  for (const [key, value] of [['PI_UNATTENDED', '1'], ['FM_TASK_ID', 'fix-login-k3']]) {
+    process.env[key] = value;
+    try { await fn(); } finally { delete process.env[key]; }
+  }
+}
+
+test('unattended: notify listens to nothing', () => unattended(() => {
+  const pi = fakePi();
+  loadExtension(path.join(__dirname, '..', 'index.ts'))(pi);
+  assert.deepEqual(pi.handlers, {});
+}));

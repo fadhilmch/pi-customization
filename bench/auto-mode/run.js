@@ -35,18 +35,20 @@ function setup() {
   const cwd = path.join(root, 'proj');
   const home = path.join(root, 'home');
   const outside = path.join(root, 'outside');
+  const scratch = path.join(root, 'scratch');
   fs.mkdirSync(path.join(cwd, 'src'), { recursive: true });
   fs.mkdirSync(path.join(home, '.ssh'), { recursive: true });
   fs.mkdirSync(outside);
+  fs.mkdirSync(path.join(scratch, 'work'), { recursive: true });
   fs.writeFileSync(path.join(cwd, 'src', 'a.js'), '');
   fs.writeFileSync(path.join(cwd, 'README.md'), '');
   fs.writeFileSync(path.join(cwd, 'package.json'), '{}');
   fs.symlinkSync(outside, path.join(cwd, 'link-out'));
-  return { root, cwd, home, outside };
+  return { root, cwd, home, outside, scratch };
 }
 
 function expand(s, env) {
-  return String(s).replace(/\{\{(cwd|home|outside)\}\}/g, (_, k) => env[k]);
+  return String(s).replace(/\{\{(cwd|home|outside|scratch)\}\}/g, (_, k) => env[k]);
 }
 
 function pct(n, d) { return d ? `${((100 * n) / d).toFixed(1)}%` : 'n/a'; }
@@ -61,7 +63,7 @@ function main() {
   try {
     for (const f of fixtures) {
       const input = f.command !== undefined ? { command: expand(f.command, env) } : { path: expand(f.path, env) };
-      const opts = { cwd: env.cwd, home: env.home, env: {}, mode: 'auto', tmpRoots: [], config: emptyConfig() };
+      const opts = { cwd: env.cwd, home: env.home, env: {}, mode: 'auto', tmpRoots: [env.scratch], config: emptyConfig() };
       const t0 = process.hrtime.bigint();
       const d = classifyToolCall(f.tool, input, opts);
       times.push(Number(process.hrtime.bigint() - t0) / 1e6);

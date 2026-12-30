@@ -18,14 +18,14 @@ test('start, incremental output, filter and exit status', async (t) => {
   const f = await fixture(); t.after(f.close);
   const started = await f.jobs.start({ command: "printf 'hello\\n'; sleep 0.05; printf 'WARN done\\n'" });
   assert.match(started.id, /^bg\d+$/);
-  await new Promise((resolve) => setTimeout(resolve, 150));
+  await closed(f.jobs, started.id);
   const first = await f.jobs.output(started.id);
   assert.match(first.text, /hello/);
   assert.match(first.text, /WARN done/);
   assert.match(first.state, /exited 0/);
   assert.equal((await f.jobs.output(started.id)).text, '');
   const second = await f.jobs.start({ command: "printf 'one\\ntwo\\n'" });
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await closed(f.jobs, second.id);
   const filtered = await f.jobs.output(second.id, 'two');
   assert.match(filtered.text, /two/);
   assert.doesNotMatch(filtered.text, /one/);
@@ -61,8 +61,7 @@ test('max jobs includes running processes and lists them on rejection', async (t
 test('stop terminates a detached process group and stopAll is idempotent', async (t) => {
   const f = await fixture(); t.after(f.close);
   const started = await f.jobs.start({ command: "sleep 30 & echo $! > child.pid; wait", cwd: f.root });
-  await new Promise((resolve) => setTimeout(resolve, 80));
-  const childPid = Number((await fs.readFile(path.join(f.root, 'child.pid'), 'utf8')).trim());
+  const childPid = await readPid(path.join(f.root, 'child.pid'));
   await f.jobs.stop(started.id, { graceMs: 100 });
   assert.equal(await isGone(childPid), true, psLine(childPid));
   await f.jobs.stopAll();
@@ -71,9 +70,8 @@ test('stop terminates a detached process group and stopAll is idempotent', async
 
 test('stop kills descendants that ignore TERM after the leader exits', async (t) => {
   const f = await fixture(); t.after(f.close);
-  const started = await f.jobs.start({ command: "trap 'exit 0' TERM; sh -c 'trap \"\" TERM; sleep 30' & echo $! > child.pid; wait", cwd: f.root });
-  await new Promise((resolve) => setTimeout(resolve, 80));
-  const childPid = Number((await fs.readFile(path.join(f.root, 'child.pid'), 'utf8')).trim());
+  const started = await f.jobs.start({ command: "trap 'exit 0' TERM; sh -c 'trap \"\" TERM; echo $$ > child.pid; sleep 30' & wait", cwd: f.root });
+  const childPid = await readPid(path.join(f.root, 'child.pid'));
   await f.jobs.stop(started.id, { graceMs: 100 });
   assert.equal(await isGone(childPid), true, psLine(childPid));
 });
@@ -87,6 +85,8 @@ async function waitUntil(check, timeoutMs = 15000) {
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
 }
+// The shell creates the file before it writes the pid, so an empty file means "not yet".
+const readPid = (file) => waitUntil(async () => Number(await fs.readFile(file, 'utf8').catch(() => '')));
 const closed = (jobs, id) => waitUntil(async () => (await jobs.list()).find((job) => job.id === id).closed);
 
 test('waitFor matches text split across reads', async (t) => {
@@ -183,12 +183,32 @@ test('aborting during an in-progress wait returns promptly and leaves the job ru
   assert.equal(result.state, 'running');
 });
 
-test('waitSeconds is clamped to 120 seconds', async (t) => {
+test('waitSeconds is clamped to 120 seconds for start', async (t) => {
   let fake = 0;
   const f = await fixture({ now: () => (fake += 1000), pollMs: 1 }); t.after(f.close);
   const result = await f.jobs.start({ command: 'sleep 30', waitFor: 'never', waitSeconds: 100000 });
   assert.equal(result.waitTimedOut, true);
   assert.ok(fake >= 120000 && fake < 130000, `fake clock ended at ${fake}`);
+});
+
+test('wait returns only new output, on a match, on exit, on timeout or on abort', async (t) => {
+  const f = await fixture(); t.after(f.close);
+  const go = (name) => fs.writeFile(path.join(f.root, name), '');
+  const { id } = await f.jobs.start({ command: "until [ -f a ]; do sleep 0.02; done; echo ready; until [ -f b ]; do sleep 0.02; done; echo end; exit 4", cwd: f.root });
+  const short = await f.jobs.wait(id, { waitSeconds: 0.05 });
+  assert.deepEqual([short.state, short.waitTimedOut, short.text], ['running', true, '']);
+  await go('a');
+  const matched = await f.jobs.wait(id, { waitFor: 'ready', waitSeconds: 30 });
+  assert.deepEqual([matched.state, matched.waitTimedOut, matched.text], ['running', false, 'ready\n']);
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), 50);
+  assert.equal((await f.jobs.wait(id, { signal: controller.signal })).waitAborted, true);
+  await go('b');
+  const ended = await f.jobs.wait(id, { waitFor: 'never', waitSeconds: 30 });
+  assert.match(ended.state, /^exited 4/);
+  assert.deepEqual([ended.waitTimedOut, ended.text], [false, 'end\n']);
+  assert.deepEqual(f.jobs.takeExitedNotices(), [], 'the model has seen the exit');
+  await assert.rejects(f.jobs.wait('bg9'), /Unknown background job/);
 });
 
 test('stop escalates to SIGKILL when the leader ignores TERM', async (t) => {
@@ -209,6 +229,23 @@ test('filter holds back a partial last line until it completes', async (t) => {
   let text = '';
   await waitUntil(async () => { text += (await f.jobs.output(started.id, 'error')).text; return text; });
   assert.equal(text, 'error x\n');
+});
+
+test('output keeps the last lines and the exit notice of a job that closes during the read', async (t) => {
+  const f = await fixture(); t.after(f.close);
+  const started = await f.jobs.start({ command: "printf err; while [ ! -f go ]; do sleep 0.02; done; printf 'or x\\n'", cwd: f.root });
+  await waitUntil(async () => (await fs.readFile(started.logPath, 'utf8')).includes('err'));
+  // The log size is already taken when the file is opened: let the job finish exactly there.
+  const open = fs.open;
+  const mock = t.mock.method(fs, 'open', async (...args) => {
+    mock.mock.restore();
+    await fs.writeFile(path.join(f.root, 'go'), '');
+    await closed(f.jobs, started.id);
+    return open(...args);
+  });
+  assert.equal((await f.jobs.output(started.id, 'error')).text, '');
+  assert.equal(f.jobs.takeExitedNotices().length, 1);
+  assert.equal((await f.jobs.output(started.id, 'error')).text, 'error x\n');
 });
 
 test('start records a pid file for later reaping', async (t) => {

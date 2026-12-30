@@ -54,6 +54,7 @@ It does **not** touch: the index (staged state may differ from files afterwards)
 ## Config
 
 - `PI_CHECKPOINT_KEEP` (env, default `50`): checkpoints kept per repo; oldest are pruned after each new one.
+- `PI_UNATTENDED=1` or a non-empty `FM_TASK_ID` (an [unattended worker](../../README.md#unattended-workers)): no automatic checkpoints. Refs are shared by all worktrees of a repo, so a worker's checkpoints would crowd out yours. `/rewind` still works.
 
 ## How it works
 
