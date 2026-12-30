@@ -20,6 +20,7 @@ const DEFAULTS = Object.freeze({
   exposure: 'direct',
   maxSpawns: 64, // children started per session, across all calls
   backend: 'process', // 'hc': show children as Herdr terminals when Pi itself runs in one
+  wake: true, // start a turn when a background run finishes while the agent is idle
 });
 
 function int(v, fallback, min, max) {
@@ -64,6 +65,7 @@ function parseConfig(raw) {
     exposure: ['direct', 'deferred'].includes(raw.exposure) ? raw.exposure : DEFAULTS.exposure,
     maxSpawns: int(raw.maxSpawns, DEFAULTS.maxSpawns, 1, 1000),
     backend: raw.backend === 'hc' ? 'hc' : DEFAULTS.backend,
+    wake: raw.wake !== false,
   };
 }
 

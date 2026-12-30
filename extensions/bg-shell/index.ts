@@ -6,23 +6,32 @@ const { loadConfig } = require("./config.js");
 const { capOutput } = require("./output.js");
 const { jobsPanel } = require("./panel.js");
 const { reapStale } = require("./reap.js");
+const { createWaker } = require("./wake.js");
 
-const ACTIONS = ["start", "output", "stop", "list"];
+const ACTIONS = ["start", "output", "wait", "stop", "list"];
 const Params = Type.Object({
-  action: Type.Unsafe({ type: "string", enum: ACTIONS, description: "start | output | stop | list" }),
+  action: Type.Unsafe({ type: "string", enum: ACTIONS, description: "start | output | wait | stop | list" }),
   command: Type.Optional(Type.String({ description: "start: shell command" })),
   cwd: Type.Optional(Type.String({ description: "start: working directory" })),
   name: Type.Optional(Type.String({ description: "start: short job name" })),
-  waitFor: Type.Optional(Type.String({ description: "start: regex that signals readiness" })),
-  waitSeconds: Type.Optional(Type.Number({ minimum: 0.01, maximum: 120, description: "start: max readiness wait" })),
-  id: Type.Optional(Type.String({ description: "output/stop: job id" })),
+  waitFor: Type.Optional(Type.String({ description: "start/wait: regex to wait for in new output" })),
+  waitSeconds: Type.Optional(Type.Number({ minimum: 0.01, maximum: 600, description: "Max wait (default/max: start 30/120, wait 120/600)" })),
+  id: Type.Optional(Type.String({ description: "output/wait/stop: job id" })),
   filter: Type.Optional(Type.String({ description: "output: regex to keep matching lines" })),
 });
 
 function lines(produce: (width: number) => string[]) { return { render: produce, invalidate() {} }; }
 
+function waitText(job: any) {
+  let text = `${job.id} · ${job.state}${job.waitTimedOut ? " · wait timed out; job remains running" : ""}${job.waitAborted ? " · wait aborted; job remains running" : ""}\n${job.text || "No new output."}`;
+  if (job.waitError) text += `\n${job.waitError}; wait skipped, job remains running`;
+  if (job.waitTruncated) text += `\nOutput shortened; full log: ${job.logPath}`;
+  return text;
+}
+
 export default function (pi: ExtensionAPI) {
-  const jobs = createJobs({ maxJobs: loadConfig({ cwd: process.cwd() }).maxJobs });
+  const jobs = createJobs({ maxJobs: loadConfig({ cwd: process.cwd() }).maxJobs, onDone: () => waker.arm() });
+  const waker = createWaker({ pi, customType: "bg-shell-exit", collect: () => jobs.takeExitedNotices().join("\n") });
   let lastState = "";
   let latestCtx: any;
   let statusTimer: ReturnType<typeof setInterval> | undefined;
@@ -49,9 +58,9 @@ export default function (pi: ExtensionAPI) {
 
   pi.registerTool({
     name: "bash_bg", label: "BashBg",
-    description: "Run long-lived shell commands in the background: start, then read new output, stop, or list. Output is capped.",
+    description: "Run long-lived shell commands in the background: start, then read new output, wait, stop, or list. Output is capped.",
     promptSnippet: "Run long-lived shell commands in the background and read incremental output",
-    promptGuidelines: ["Use start with waitFor to launch a server and confirm readiness; use output to read new logs and stop when done."],
+    promptGuidelines: ["Use start with waitFor to launch a server and confirm readiness; use output to read new logs and stop when done.", "Never sleep to wait for a job: start says if you will be woken when it exits. Use wait only when you cannot proceed without the job."],
     parameters: Params,
     annotations: { readOnlyHint: false, openWorldHint: true },
     renderShell: "self",
@@ -64,18 +73,21 @@ export default function (pi: ExtensionAPI) {
         let details: any = {};
         if (!ACTIONS.includes(params.action)) throw new Error(`action must be one of: ${ACTIONS.join(", ")}`);
         if (params.action === "start" && !params.command) throw new Error("start requires command");
-        if ((params.action === "output" || params.action === "stop") && !params.id) throw new Error(`${params.action} requires id`);
+        if (["output", "wait", "stop"].includes(params.action) && !params.id) throw new Error(`${params.action} requires id`);
         if (params.action === "start") {
           const job = await jobs.start({ ...params, signal });
           if (job.text !== undefined) {
-            text = `Started ${job.id} · ${job.state}${job.waitTimedOut ? " · waitFor timed out; job remains running" : ""}${job.waitAborted ? " · wait aborted; job remains running" : ""}\n${job.text}`;
-            if (job.waitError) text += `\n${job.waitError}; wait skipped, job remains running`;
-            if (job.waitTruncated) text += `\nStart output shortened; full log: ${job.logPath}`;
+            text = `Started ${waitText(job)}`;
             details = { id: job.id, name: job.name, state: job.state, runtimeMs: job.runtimeMs, pid: job.pid, logPath: job.logPath };
           } else {
             text = `Started ${job.id} · ${job.name} · pid ${job.pid}`;
             details = { id: job.id, name: job.name, state: job.state, runtimeMs: job.runtimeMs, pid: job.pid, logPath: job.logPath };
           }
+          if (job.state === "running" && waker.active) text += "\nYou will be woken when it exits.";
+        } else if (params.action === "wait") {
+          const job = await jobs.wait(params.id, { ...params, signal });
+          text = waitText(job);
+          details = { id: job.id, name: job.name, state: job.state, runtimeMs: job.runtimeMs, logPath: job.logPath };
         } else if (params.action === "output") {
           const job = await jobs.output(params.id, params.filter);
           text = `${job.id} · ${job.state}${job.text ? `\n${job.text}` : "\nNo new output."}`;
@@ -127,11 +139,12 @@ export default function (pi: ExtensionAPI) {
       if (!deferredNotified && ctx?.hasUI) ctx.ui.notify(registered ? "bash_bg is deferred; tool_search was activated so it can still be discovered." : "tool_search is unavailable; bash_bg was activated directly.", "info");
       deferredNotified = true;
     }
+    waker.start(ctx, cfg.wake);
     await status(ctx);
     try { reapStale(); } catch {}
     if (statusTimer) clearInterval(statusTimer);
     statusTimer = setInterval(() => { if (latestCtx) void status(latestCtx); }, 1000);
     statusTimer.unref();
   });
-  pi.on("session_shutdown", async () => { if (statusTimer) clearInterval(statusTimer); await jobs.cleanup(); if (latestCtx?.hasUI) latestCtx.ui.setStatus("bg-shell", undefined); });
+  pi.on("session_shutdown", async () => { waker.stop(); if (statusTimer) clearInterval(statusTimer); await jobs.cleanup(); if (latestCtx?.hasUI) latestCtx.ui.setStatus("bg-shell", undefined); });
 }
