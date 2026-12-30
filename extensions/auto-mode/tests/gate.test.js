@@ -172,7 +172,7 @@ test('gate: project config cannot disable the guard; user config mode is used', 
 
 test('mode helpers', () => {
   assert.equal(nextMode('auto'), 'ask');
-  assert.equal(nextMode('ask'), 'off');
+  assert.equal(nextMode('ask'), 'auto'); // yolo is never one key press away
   assert.equal(nextMode('off'), 'auto');
   assert.deepEqual(parseModeArg(''), { cycle: true });
   assert.deepEqual(parseModeArg(' ASK '), { mode: 'ask' });

@@ -12,7 +12,7 @@ const ALLOW_ONCE = 'Allow once';
 const ALLOW_SESSION = 'Allow for this session';
 const DENY = 'Deny';
 const STATUS_KEY = 'auto-mode';
-const CYCLE = ['auto', 'ask', 'off'];
+const CYCLE = ['auto', 'ask']; // not yolo: that takes a deliberate command
 
 function createState(overrides = {}) {
   return Object.assign({

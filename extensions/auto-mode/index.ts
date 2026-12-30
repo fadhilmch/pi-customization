@@ -31,7 +31,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("tool_call", async (event, ctx) => gate(event, ctx, state));
 
   pi.registerCommand("auto", {
-    description: "Auto mode: /auto [auto|ask|yolo|status|log [n]|test <cmd>] (no argument cycles auto > ask > yolo)",
+    description: "Auto mode: /auto [auto|ask|yolo|status|log [n]|test <cmd>] (no argument switches between auto and ask)",
     getArgumentCompletions: (prefix: string) =>
       ["auto", "ask", "yolo", "status", "log", "test"]
         .filter((m) => m.startsWith(prefix.trim().toLowerCase()))
@@ -56,7 +56,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerShortcut(SHORTCUT, {
-    description: "Cycle auto mode (auto > ask > yolo)",
+    description: "Switch between auto and ask mode",
     handler: async (ctx) => setMode(state, nextMode(state.mode), ctx),
   });
 }

@@ -42,9 +42,9 @@ Commands: `/yolo`, `/auto`, `/auto auto|ask|yolo|status`, `/auto log [n]`, `/aut
 | `ask` | Confirm every `bash` / `powershell` / `write` / `edit` call (and unknown/MCP tools). Plain reads still run. |
 | `yolo` (alias `off`) | Never ask. Catastrophic commands (below) and your own `deny` rules are still hard-blocked. |
 
-Switch with `/auto` (no argument cycles `auto > ask > yolo`), `/auto auto`,
+Switch with `/auto` (no argument switches between `auto` and `ask`, or leaves yolo), `/auto auto`,
 `/auto ask`, `/auto yolo`, `/auto status`, or the shortcut **Ctrl+Alt+A**
-(same cycle). Ctrl+Alt+A is not bound by any Pi default; Shift+Tab is left
+(same switch). Ctrl+Alt+A is not bound by any Pi default; Shift+Tab is left
 alone because Pi uses it for the thinking level. The mode is per session and not
 persisted; set the startup mode in the config (below).
 
